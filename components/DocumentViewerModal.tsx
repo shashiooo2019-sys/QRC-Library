@@ -26,7 +26,11 @@ import {
   formatExactBytes,
   type QrcFileNode,
 } from '@/lib/qrc-catalog';
-import { getStoredFile, type StoredFileMeta } from '@/lib/storage';
+import {
+  getStoredFile,
+  saveStoredFile,
+  type StoredFileMeta,
+} from '@/lib/storage';
 
 interface PdfViewportLike {
   width: number;
@@ -249,7 +253,7 @@ function DocumentViewerInner({
     };
   }, [onClose]);
 
-  // Load binary blob from IndexedDB and initialize PDF.js when uploaded
+  // Load binary file from app files (/api/qrc-files/file) with IndexedDB offline fallback
   useEffect(() => {
     if (!storedMeta) return;
 
@@ -259,23 +263,46 @@ function DocumentViewerInner({
 
     const load = async () => {
       try {
-        const record = await getStoredFile(file.id);
+        let blob: Blob | null = null;
+
+        try {
+          const res = await fetch(
+            `/api/qrc-files/file?id=${encodeURIComponent(file.id)}&v=${storedMeta.uploadedAt}`,
+            { cache: 'no-store' }
+          );
+          if (res.ok) {
+            blob = await res.blob();
+            // Cache downloaded copy locally for offline fallback
+            void saveStoredFile({
+              ...storedMeta,
+              blob,
+            }).catch(() => {});
+          }
+        } catch {
+          // Offline — fall through to IndexedDB cache
+        }
+
+        if (!blob) {
+          const cached = await getStoredFile(file.id);
+          blob = cached?.blob ?? null;
+        }
+
         if (!active) return;
 
-        if (!record) {
-          setViewerError('Stored file could not be found in local storage.');
+        if (!blob) {
+          setViewerError('This file could not be loaded from app storage.');
           setLoadingBlob(false);
           return;
         }
 
-        createdUrl = URL.createObjectURL(record.blob);
+        createdUrl = URL.createObjectURL(blob);
         setBlobUrl(createdUrl);
 
         if (file.fileType === 'pdf') {
           try {
             const pdfjsLib = await import('pdfjs-dist');
             pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
-            const arrayBuffer = await record.blob.arrayBuffer();
+            const arrayBuffer = await blob.arrayBuffer();
             if (!active) return;
             const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
             loadedPdf = (await loadingTask.promise) as unknown as PdfDocumentLike;
@@ -299,7 +326,7 @@ function DocumentViewerInner({
           setViewerError(
             err instanceof Error
               ? err.message
-              : 'Unable to open this file from local storage.'
+              : 'Unable to open this file from app storage.'
           );
           setLoadingBlob(false);
         }
@@ -637,7 +664,7 @@ function DocumentViewerInner({
               )}
 
               <a
-                href={blobUrl}
+                href={`/api/qrc-files/file?id=${encodeURIComponent(file.id)}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="min-h-[40px] px-2.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-100 inline-flex items-center gap-1.5 whitespace-nowrap"
@@ -647,7 +674,7 @@ function DocumentViewerInner({
               </a>
 
               <a
-                href={blobUrl}
+                href={`/api/qrc-files/file?id=${encodeURIComponent(file.id)}&download=1`}
                 download={file.name}
                 className="min-h-[40px] px-2.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-100 inline-flex items-center gap-1.5 whitespace-nowrap"
               >
@@ -707,7 +734,7 @@ function DocumentViewerInner({
                   </h3>
                   <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
                     {isAdmin
-                      ? 'This quick-reference card is indexed in your QRC tree and ready to bind. Upload the local file now to view it directly inside QRC Navigator and cache it for offline access.'
+                      ? 'This quick-reference card is indexed in your QRC tree and ready to bind. Upload the file now to save it inside the app files (public/qrc-files/) and make it immediately viewable for all users.'
                       : 'This quick-reference card is listed in the QRC catalog, but its file has not been attached by an administrator yet.'}
                   </p>
 
@@ -893,7 +920,7 @@ function DocumentViewerInner({
                       className="w-full min-h-[44px] px-3 rounded-xl text-xs font-medium text-red-700 hover:bg-red-50 inline-flex items-center justify-center gap-1.5"
                     >
                       <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Remove Cached File</span>
+                      <span>Remove File from App</span>
                     </button>
                   ) : (
                     <div className="flex items-center gap-2">

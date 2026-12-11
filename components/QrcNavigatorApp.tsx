@@ -42,7 +42,6 @@ import {
   getAllStoredFileMeta,
   loadUiState,
   saveStoredFile,
-  saveStoredFilesBatch,
   saveUiState,
   type RecentFileEntry,
   type StoredFileMeta,
@@ -162,7 +161,7 @@ export function QrcNavigatorApp() {
     return () => window.clearTimeout(timer);
   }, [toastMessage]);
 
-  // Initial load from localStorage + IndexedDB
+  // Initial load from app files (/api/qrc-files) + localStorage UI prefs, with IndexedDB offline fallback
   useEffect(() => {
     let active = true;
     const applyHydratedState = (metaMap: Record<string, StoredFileMeta>) => {
@@ -177,9 +176,29 @@ export function QrcNavigatorApp() {
       setHydrated(true);
     };
 
-    getAllStoredFileMeta()
-      .then(applyHydratedState)
-      .catch(() => applyHydratedState({}));
+    const loadInitial = async () => {
+      try {
+        const res = await fetch('/api/qrc-files', { cache: 'no-store' });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            files?: Record<string, StoredFileMeta>;
+          };
+          applyHydratedState(data.files ?? {});
+          return;
+        }
+      } catch {
+        // Offline or unreachable — fall back to local IndexedDB cache
+      }
+
+      try {
+        const localMeta = await getAllStoredFileMeta();
+        applyHydratedState(localMeta);
+      } catch {
+        applyHydratedState({});
+      }
+    };
+
+    void loadInitial();
 
     return () => {
       active = false;
@@ -295,53 +314,89 @@ export function QrcNavigatorApp() {
     });
   }, []);
 
+  const uploadFileToAppStorage = useCallback(
+    async (
+      node: QrcFileNode,
+      uploadedFile: File,
+      matchKind: StoredFileMeta['matchKind']
+    ): Promise<StoredFileMeta> => {
+      if (!adminSession?.token) {
+        throw new Error('Admin session required. Please sign in again.');
+      }
+
+      const formData = new FormData();
+      formData.append('nodeId', node.id);
+      formData.append('matchKind', matchKind);
+      formData.append('file', uploadedFile, uploadedFile.name);
+
+      const res = await fetch('/api/qrc-files/upload', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminSession.token}`,
+        },
+        body: formData,
+      });
+
+      const data = (await res.json()) as {
+        meta?: StoredFileMeta;
+        error?: string;
+      };
+
+      if (res.status === 401) {
+        setAdminSession(null);
+        setActiveTab((tab) => (tab === 'upload' ? 'browse' : tab));
+        throw new Error('Admin session expired. Please sign in again.');
+      }
+
+      if (!res.ok || !data.meta) {
+        throw new Error(data.error || `Failed to save "${node.name}".`);
+      }
+
+      // Best-effort offline copy in local IndexedDB
+      const record: StoredFileRecord = {
+        ...data.meta,
+        blob: uploadedFile,
+      };
+      void saveStoredFile(record).catch(() => {});
+
+      return data.meta;
+    },
+    [adminSession]
+  );
+
   const handleUploadSingleForNode = useCallback(
     async (node: QrcFileNode, uploadedFile: File) => {
       if (!isAdmin) return;
       setUploadError(null);
       try {
-        const now = Date.now();
         const exactMatch = uploadedFile.name === node.name;
-        const matchKind = exactMatch
+        const matchKind: StoredFileMeta['matchKind'] = exactMatch
           ? 'exact-name'
           : normalizeFilename(uploadedFile.name) === normalizeFilename(node.name)
           ? 'normalized'
           : 'manual';
 
-        const record: StoredFileRecord = {
-          id: node.id,
-          blob: uploadedFile,
-          actualBytes: uploadedFile.size,
-          mimeType: uploadedFile.type || node.mimeType,
-          uploadedAt: now,
-          originalUploadName: uploadedFile.name,
-          matchKind,
-        };
-
-        await saveStoredFile(record);
+        const savedMeta = await uploadFileToAppStorage(
+          node,
+          uploadedFile,
+          matchKind
+        );
 
         setStoredMetaMap((prev) => ({
           ...prev,
-          [node.id]: {
-            id: record.id,
-            actualBytes: record.actualBytes,
-            mimeType: record.mimeType,
-            uploadedAt: record.uploadedAt,
-            originalUploadName: record.originalUploadName,
-            matchKind: record.matchKind,
-          },
+          [node.id]: savedMeta,
         }));
 
-        showToast(`Saved "${node.name}" locally.`);
+        showToast(`Saved "${node.name}" into app files.`);
       } catch (err) {
         const message =
           err instanceof Error
             ? err.message
-            : 'Unable to save file in browser storage.';
+            : 'Unable to save file to app storage.';
         setUploadError(message);
       }
     },
-    [isAdmin, showToast]
+    [isAdmin, uploadFileToAppStorage, showToast]
   );
 
   const handleProcessIncomingFiles = useCallback(
@@ -355,60 +410,77 @@ export function QrcNavigatorApp() {
           allowNormalized: allowNormalizedMatch,
         });
 
-        const now = Date.now();
-        const records: StoredFileRecord[] = matched.map((item) => ({
-          id: item.targetNode.id,
-          blob: item.file,
-          actualBytes: item.file.size,
-          mimeType: item.file.type || item.targetNode.mimeType,
-          uploadedAt: now,
-          originalUploadName: item.file.name,
-          matchKind: item.matchKind,
-        }));
+        const savedMetaUpdates: Record<string, StoredFileMeta> = {};
+        const reportEntries: UploadReportEntry[] = [];
+        const errors: string[] = [];
 
-        if (records.length > 0) {
-          await saveStoredFilesBatch(records);
-
-          setStoredMetaMap((prev) => {
-            const next = { ...prev };
-            for (const rec of records) {
-              next[rec.id] = {
-                id: rec.id,
-                actualBytes: rec.actualBytes,
-                mimeType: rec.mimeType,
-                uploadedAt: rec.uploadedAt,
-                originalUploadName: rec.originalUploadName,
-                matchKind: rec.matchKind,
-              };
-            }
-            return next;
-          });
-
-          setLastBatchReport(
-            matched.map((item) => ({
-              nodeId: item.targetNode.id,
-              targetName: item.targetNode.name,
-              uploadedName: item.file.name,
-              matchKind: item.matchKind,
-              expectedBytes: item.targetNode.expectedBytes,
-              actualBytes: item.file.size,
-            }))
+        // Upload matched files in small concurrent batches to public/qrc-files/
+        const concurrency = 4;
+        for (let i = 0; i < matched.length; i += concurrency) {
+          const chunk = matched.slice(i, i + concurrency);
+          const results = await Promise.allSettled(
+            chunk.map(async (item) => {
+              const meta = await uploadFileToAppStorage(
+                item.targetNode,
+                item.file,
+                item.matchKind
+              );
+              return { item, meta };
+            })
           );
+
+          for (const res of results) {
+            if (res.status === 'fulfilled') {
+              const { item, meta } = res.value;
+              savedMetaUpdates[item.targetNode.id] = meta;
+              reportEntries.push({
+                nodeId: item.targetNode.id,
+                targetName: item.targetNode.name,
+                uploadedName: item.file.name,
+                matchKind: item.matchKind,
+                expectedBytes: item.targetNode.expectedBytes,
+                actualBytes: meta.actualBytes,
+              });
+            } else {
+              const msg =
+                res.reason instanceof Error
+                  ? res.reason.message
+                  : 'Upload failed.';
+              errors.push(msg);
+            }
+          }
+        }
+
+        const savedCount = reportEntries.length;
+        if (savedCount > 0) {
+          setStoredMetaMap((prev) => ({
+            ...prev,
+            ...savedMetaUpdates,
+          }));
+          setLastBatchReport(reportEntries);
         }
 
         if (unmatched.length > 0) {
           setUnmatchedQueue((prev) => [...unmatched, ...prev]);
         }
 
-        if (records.length > 0 && unmatched.length === 0) {
-          showToast(
-            `Matched and saved ${records.length} ${
-              records.length === 1 ? 'file' : 'files'
-            }.`
+        if (errors.length > 0) {
+          setUploadError(
+            errors.length === 1
+              ? errors[0]
+              : `${errors.length} files failed to upload (${errors[0]}).`
           );
-        } else if (records.length > 0 && unmatched.length > 0) {
+        }
+
+        if (savedCount > 0 && unmatched.length === 0) {
           showToast(
-            `Saved ${records.length} matched; ${unmatched.length} ready for manual assignment.`
+            `Saved ${savedCount} ${
+              savedCount === 1 ? 'file' : 'files'
+            } into app files.`
+          );
+        } else if (savedCount > 0 && unmatched.length > 0) {
+          showToast(
+            `Saved ${savedCount} into app files; ${unmatched.length} ready for manual assignment.`
           );
         } else if (unmatched.length > 0) {
           showToast(
@@ -421,13 +493,13 @@ export function QrcNavigatorApp() {
         setUploadError(
           err instanceof Error
             ? err.message
-            : 'Browser storage error while saving uploaded files.'
+            : 'Error while saving uploaded files.'
         );
       } finally {
         setIsProcessingUpload(false);
       }
     },
-    [isAdmin, allowNormalizedMatch, showToast]
+    [isAdmin, allowNormalizedMatch, uploadFileToAppStorage, showToast]
   );
 
   const handleAssignUnmatched = useCallback(
@@ -437,21 +509,39 @@ export function QrcNavigatorApp() {
       const targetNode = FILE_BY_ID[targetNodeId];
       if (!item || !targetNode) return;
 
-      await handleUploadSingleForNode(targetNode, item.file);
-      setUnmatchedQueue((prev) => prev.filter((u) => u.id !== unmatchedId));
-      setLastBatchReport((prev) => [
-        {
-          nodeId: targetNode.id,
-          targetName: targetNode.name,
-          uploadedName: item.file.name,
-          matchKind: 'manual',
-          expectedBytes: targetNode.expectedBytes,
-          actualBytes: item.file.size,
-        },
-        ...prev,
-      ]);
+      setUploadError(null);
+      try {
+        const meta = await uploadFileToAppStorage(
+          targetNode,
+          item.file,
+          'manual'
+        );
+        setStoredMetaMap((prev) => ({
+          ...prev,
+          [targetNode.id]: meta,
+        }));
+        setUnmatchedQueue((prev) => prev.filter((u) => u.id !== unmatchedId));
+        setLastBatchReport((prev) => [
+          {
+            nodeId: targetNode.id,
+            targetName: targetNode.name,
+            uploadedName: item.file.name,
+            matchKind: 'manual',
+            expectedBytes: targetNode.expectedBytes,
+            actualBytes: meta.actualBytes,
+          },
+          ...prev,
+        ]);
+        showToast(`Assigned and saved "${targetNode.name}" into app files.`);
+      } catch (err) {
+        setUploadError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to assign file to app storage.'
+        );
+      }
     },
-    [isAdmin, unmatchedQueue, handleUploadSingleForNode]
+    [isAdmin, unmatchedQueue, uploadFileToAppStorage, showToast]
   );
 
   const handleDismissUnmatched = useCallback((unmatchedId: string) => {
@@ -460,28 +550,76 @@ export function QrcNavigatorApp() {
 
   const handleDeleteStoredFile = useCallback(
     async (nodeId: string) => {
-      if (!isAdmin) return;
-      await deleteStoredFile(nodeId);
-      setStoredMetaMap((prev) => {
-        const next = { ...prev };
-        delete next[nodeId];
-        return next;
-      });
-      const node = FILE_BY_ID[nodeId];
-      if (node) {
-        showToast(`Removed cached file for "${node.name}".`);
+      if (!isAdmin || !adminSession?.token) return;
+      setUploadError(null);
+      try {
+        const res = await fetch(
+          `/api/qrc-files?id=${encodeURIComponent(nodeId)}`,
+          {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${adminSession.token}` },
+          }
+        );
+
+        if (res.status === 401) {
+          setAdminSession(null);
+          setActiveTab((tab) => (tab === 'upload' ? 'browse' : tab));
+          setUploadError('Admin session expired. Please sign in again.');
+          return;
+        }
+
+        if (!res.ok) {
+          const data = (await res.json()) as { error?: string };
+          setUploadError(data.error || 'Failed to remove file from app storage.');
+          return;
+        }
+
+        void deleteStoredFile(nodeId).catch(() => {});
+        setStoredMetaMap((prev) => {
+          const next = { ...prev };
+          delete next[nodeId];
+          return next;
+        });
+        const node = FILE_BY_ID[nodeId];
+        if (node) {
+          showToast(`Removed "${node.name}" from app files.`);
+        }
+      } catch {
+        setUploadError('Network error while removing file.');
       }
     },
-    [isAdmin, showToast]
+    [isAdmin, adminSession, showToast]
   );
 
   const handleClearAllFiles = useCallback(async () => {
-    if (!isAdmin) return;
-    await clearAllStoredFiles();
-    setStoredMetaMap({});
-    setLastBatchReport([]);
-    showToast('Cleared all locally cached QRC files.');
-  }, [isAdmin, showToast]);
+    if (!isAdmin || !adminSession?.token) return;
+    setUploadError(null);
+    try {
+      const res = await fetch('/api/qrc-files?all=true', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminSession.token}` },
+      });
+
+      if (res.status === 401) {
+        setAdminSession(null);
+        setActiveTab((tab) => (tab === 'upload' ? 'browse' : tab));
+        setUploadError('Admin session expired. Please sign in again.');
+        return;
+      }
+
+      if (!res.ok) {
+        setUploadError('Failed to clear files from app storage.');
+        return;
+      }
+
+      void clearAllStoredFiles().catch(() => {});
+      setStoredMetaMap({});
+      setLastBatchReport([]);
+      showToast('Cleared all QRC files from app storage.');
+    } catch {
+      setUploadError('Network error while clearing files.');
+    }
+  }, [isAdmin, adminSession, showToast]);
 
   // Global Instant Search Results (across folder names, exact filenames, normalized filenames, and notes)
   const searchResults = useMemo(() => {

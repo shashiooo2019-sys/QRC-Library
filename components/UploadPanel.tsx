@@ -204,15 +204,19 @@ export function UploadPanel({
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <h2 className="text-lg font-semibold text-slate-900 tracking-tight">
-              Attach QRC Files to Local Browser Storage
+              Upload QRC Files into App Storage
             </h2>
             <p className="mt-1 text-sm text-slate-600 max-w-2xl">
               Upload your PDFs and{' '}
               <span className="font-mono text-xs text-slate-800">
                 ICAO Alphabets.png
               </span>
-              . Files match automatically by exact filename and stay available
-              offline on this device via IndexedDB.
+              . Files match automatically by exact filename and are saved
+              directly inside the app files at{' '}
+              <span className="font-mono text-xs text-slate-800">
+                public/qrc-files/
+              </span>{' '}
+              so they are available to all users.
             </p>
           </div>
           <div className="sm:text-right shrink-0">
@@ -256,7 +260,7 @@ export function UploadPanel({
 
           <p className="mt-3 text-base font-semibold text-slate-900">
             {isProcessingUpload
-              ? 'Saving files to local storage...'
+              ? 'Saving files into app storage...'
               : 'Drop PDFs, PNG, or the entire QRC folder here'}
           </p>
           <p className="mt-1 text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
@@ -627,7 +631,7 @@ export function UploadPanel({
         {uploadedCount > 0 && (
           <div className="px-4 py-3.5 bg-slate-50 border-t border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <span className="text-xs text-slate-500 font-mono tabular-nums">
-              Local IndexedDB cache: {uploadedCount} files ·{' '}
+              App files (public/qrc-files/): {uploadedCount} files ·{' '}
               {formatBytes(totalStoredBytes)}
             </span>
 
@@ -638,12 +642,12 @@ export function UploadPanel({
                 className="min-h-[44px] px-3.5 rounded-xl text-xs font-medium text-red-700 hover:bg-red-50 inline-flex items-center justify-center gap-1.5 self-start sm:self-auto whitespace-nowrap"
               >
                 <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Clear All Stored Files</span>
+                <span>Clear All App Files</span>
               </button>
             ) : (
               <div className="flex items-center gap-2">
                 <span className="text-xs text-red-700 font-medium">
-                  Remove all {uploadedCount} local files?
+                  Remove all {uploadedCount} uploaded app files?
                 </span>
                 <button
                   type="button"
