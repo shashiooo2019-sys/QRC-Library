@@ -27,7 +27,7 @@ interface FileListRowProps {
   showFolderPath?: boolean;
   onOpen: (file: QrcFileNode) => void;
   onTogglePin: (fileId: string) => void;
-  onQuickUpload: (file: QrcFileNode, uploadedFile: File) => void;
+  onQuickUpload: (file: QrcFileNode, uploadedFile: File) => void | Promise<void>;
 }
 
 export function FileListRow({
@@ -44,12 +44,20 @@ export function FileListRow({
   const inputRef = useRef<HTMLInputElement>(null);
   const isUploaded = Boolean(storedMeta);
 
-  const handleQuickFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const selected = e.target.files?.[0];
+  const handleQuickFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const inputEl = e.currentTarget;
+    const selected = inputEl.files?.[0];
     if (selected) {
-      onQuickUpload(file, selected);
+      try {
+        await onQuickUpload(file, selected);
+      } finally {
+        inputEl.value = '';
+      }
+    } else {
+      inputEl.value = '';
     }
-    e.target.value = '';
   };
 
   return (

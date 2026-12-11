@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
+  AlertCircle,
   ArrowLeft,
   CheckCircle2,
   ChevronRight,
@@ -49,11 +50,77 @@ import {
 } from '@/lib/storage';
 import { FileListRow } from './FileListRow';
 import { FolderTreeSidebar } from './FolderTreeSidebar';
-import { UploadPanel, type UploadReportEntry } from './UploadPanel';
+import {
+  UploadPanel,
+  type FailedUploadItem,
+  type UploadReportEntry,
+} from './UploadPanel';
 import { DocumentViewerModal } from './DocumentViewerModal';
 import { AdminLoginModal, type AdminSession } from './AdminLoginModal';
 
 type NavTab = 'browse' | 'recent' | 'pinned' | 'upload';
+
+interface ToastState {
+  type: 'success' | 'error';
+  message: string;
+}
+
+const MAX_CLIENT_UPLOAD_BYTES = 25 * 1024 * 1024;
+const UPLOAD_TIMEOUT_MS = 45_000;
+const UPLOAD_RETRY_DELAYS_MS = [900, 2200, 4000];
+const RETRYABLE_HTTP_STATUSES = new Set([408, 429, 502, 503, 504]);
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function isNetworkFetchError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.name === 'AbortError') return true;
+  const msg = err.message.toLowerCase();
+  return (
+    err.name === 'TypeError' ||
+    msg.includes('failed to fetch') ||
+    msg.includes('load failed') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('connection')
+  );
+}
+
+class UploadFailureError extends Error {
+  bufferedBytes?: ArrayBuffer;
+  constructor(message: string, bufferedBytes?: ArrayBuffer) {
+    super(message);
+    this.name = 'UploadFailureError';
+    this.bufferedBytes = bufferedBytes;
+  }
+}
+
+function formatFriendlyUploadError(err: unknown, fileName: string): string {
+  if (err instanceof Error) {
+    if (err.name === 'AbortError') {
+      return `Upload timed out for "${fileName}". Check your connection and click Retry.`;
+    }
+    if (isNetworkFetchError(err)) {
+      return `Connection to the app server was interrupted while uploading "${fileName}". Click Retry in a moment.`;
+    }
+    if (err.message) {
+      return err.message;
+    }
+  }
+  return `Unable to save "${fileName}" to app storage.`;
+}
+
+async function readJsonSafe<T>(res: Response): Promise<T | null> {
+  try {
+    const text = await res.text();
+    if (!text) return null;
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
 
 function formatRelativeTime(timestamp: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
@@ -95,15 +162,25 @@ export function QrcNavigatorApp() {
   const isAdmin = Boolean(adminSession);
 
   // Upload panel state (Admin View only)
+  const [skipAlreadyUploaded, setSkipAlreadyUploaded] = useState<boolean>(true);
   const [unmatchedQueue, setUnmatchedQueue] = useState<UnmatchedUploadItem[]>([]);
+  const [failedUploads, setFailedUploads] = useState<FailedUploadItem[]>([]);
   const [lastBatchReport, setLastBatchReport] = useState<UploadReportEntry[]>([]);
   const [isProcessingUpload, setIsProcessingUpload] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{
+    completed: number;
+    total: number;
+    currentName?: string;
+  } | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
 
-  const showToast = useCallback((message: string) => {
-    setToastMessage(message);
-  }, []);
+  const showToast = useCallback(
+    (message: string, type: 'success' | 'error' = 'success') => {
+      setToast({ type, message });
+    },
+    []
+  );
 
   // Expire admin session automatically when token TTL elapses
   useEffect(() => {
@@ -119,7 +196,7 @@ export function QrcNavigatorApp() {
     const timer = window.setTimeout(() => {
       setAdminSession(null);
       setActiveTab((tab) => (tab === 'upload' ? 'browse' : tab));
-      showToast('Admin session expired. Returned to User View.');
+      showToast('Admin session expired. Returned to User View.', 'error');
     }, msRemaining);
     return () => window.clearTimeout(timer);
   }, [adminSession, showToast]);
@@ -128,8 +205,11 @@ export function QrcNavigatorApp() {
     (session: AdminSession) => {
       setAdminSession(session);
       setShowAdminModal(false);
+      setUploadError(null);
       setActiveTab('upload');
-      showToast(`Signed in as ${session.username}. Admin upload controls unlocked.`);
+      showToast(
+        `Signed in as ${session.username}. Admin upload controls unlocked.`
+      );
     },
     [showToast]
   );
@@ -139,6 +219,7 @@ export function QrcNavigatorApp() {
     setAdminSession(null);
     setActiveTab((tab) => (tab === 'upload' ? 'browse' : tab));
     setUnmatchedQueue([]);
+    setFailedUploads([]);
     setLastBatchReport([]);
     setUploadError(null);
     showToast('Switched to User View.');
@@ -156,10 +237,13 @@ export function QrcNavigatorApp() {
   }, [adminSession, showToast]);
 
   useEffect(() => {
-    if (!toastMessage) return;
-    const timer = window.setTimeout(() => setToastMessage(null), 3800);
+    if (!toast) return;
+    const timer = window.setTimeout(
+      () => setToast(null),
+      toast.type === 'error' ? 6000 : 3800
+    );
     return () => window.clearTimeout(timer);
-  }, [toastMessage]);
+  }, [toast]);
 
   // Initial load from app files (/api/qrc-files) + localStorage UI prefs, with IndexedDB offline fallback
   useEffect(() => {
@@ -314,6 +398,36 @@ export function QrcNavigatorApp() {
     });
   }, []);
 
+  const recordFailedUpload = useCallback(
+    (
+      targetNode: QrcFileNode,
+      file: File,
+      matchKind: StoredFileMeta['matchKind'],
+      error: string,
+      bufferedBytes?: ArrayBuffer
+    ) => {
+      const safeFile = bufferedBytes
+        ? new File([bufferedBytes], file.name, {
+            type: file.type || targetNode.mimeType,
+          })
+        : file;
+      setFailedUploads((prev) => {
+        const filtered = prev.filter((item) => item.targetNode.id !== targetNode.id);
+        return [
+          {
+            id: `${targetNode.id}-${Date.now()}`,
+            targetNode,
+            file: safeFile,
+            matchKind,
+            error,
+          },
+          ...filtered,
+        ];
+      });
+    },
+    []
+  );
+
   const uploadFileToAppStorage = useCallback(
     async (
       node: QrcFileNode,
@@ -321,45 +435,118 @@ export function QrcNavigatorApp() {
       matchKind: StoredFileMeta['matchKind']
     ): Promise<StoredFileMeta> => {
       if (!adminSession?.token) {
+        setShowAdminModal(true);
         throw new Error('Admin session required. Please sign in again.');
       }
 
-      const formData = new FormData();
-      formData.append('nodeId', node.id);
-      formData.append('matchKind', matchKind);
-      formData.append('file', uploadedFile, uploadedFile.name);
-
-      const res = await fetch('/api/qrc-files/upload', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${adminSession.token}`,
-        },
-        body: formData,
-      });
-
-      const data = (await res.json()) as {
-        meta?: StoredFileMeta;
-        error?: string;
-      };
-
-      if (res.status === 401) {
-        setAdminSession(null);
-        setActiveTab((tab) => (tab === 'upload' ? 'browse' : tab));
-        throw new Error('Admin session expired. Please sign in again.');
+      // Buffer bytes into memory first so OS/cloud file handles or input resets
+      // can never trigger ERR_UPLOAD_FILE_CHANGED / "Failed to fetch" mid-upload.
+      let rawBytes: ArrayBuffer;
+      try {
+        rawBytes = await uploadedFile.arrayBuffer();
+      } catch {
+        throw new Error(
+          `Could not read "${uploadedFile.name}" from your device. If it is stored in cloud drive, ensure it is downloaded locally and try again.`
+        );
       }
 
-      if (!res.ok || !data.meta) {
-        throw new Error(data.error || `Failed to save "${node.name}".`);
+      if (rawBytes.byteLength === 0) {
+        throw new Error(`"${uploadedFile.name}" is empty (0 bytes).`);
+      }
+      if (rawBytes.byteLength > MAX_CLIENT_UPLOAD_BYTES) {
+        throw new Error(
+          `"${uploadedFile.name}" exceeds the 25 MB maximum upload limit.`
+        );
       }
 
-      // Best-effort offline copy in local IndexedDB
-      const record: StoredFileRecord = {
-        ...data.meta,
-        blob: uploadedFile,
-      };
-      void saveStoredFile(record).catch(() => {});
+      const maxAttempts = UPLOAD_RETRY_DELAYS_MS.length + 1;
+      let lastError: unknown = null;
 
-      return data.meta;
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        const controller = new AbortController();
+        const timeoutId = window.setTimeout(
+          () => controller.abort(),
+          UPLOAD_TIMEOUT_MS
+        );
+
+        try {
+          const res = await fetch('/api/qrc-files/upload', {
+            method: 'POST',
+            cache: 'no-store',
+            credentials: 'same-origin',
+            signal: controller.signal,
+            headers: {
+              Authorization: `Bearer ${adminSession.token}`,
+              'Content-Type': 'application/octet-stream',
+              'X-Qrc-Node-Id': encodeURIComponent(node.id),
+              'X-Qrc-Match-Kind': matchKind,
+              'X-Qrc-Filename': encodeURIComponent(uploadedFile.name),
+            },
+            body: rawBytes,
+          });
+
+          window.clearTimeout(timeoutId);
+
+          const data = await readJsonSafe<{
+            meta?: StoredFileMeta;
+            error?: string;
+          }>(res);
+
+          if (res.status === 401) {
+            setAdminSession(null);
+            setShowAdminModal(true);
+            throw new UploadFailureError(
+              'Admin session expired. Please sign in again.',
+              rawBytes
+            );
+          }
+
+          if (res.ok && data?.meta) {
+            // Best-effort offline copy in local IndexedDB using immutable buffered bytes
+            const record: StoredFileRecord = {
+              ...data.meta,
+              blob: new Blob([rawBytes], { type: data.meta.mimeType }),
+            };
+            void saveStoredFile(record).catch(() => {});
+            return data.meta;
+          }
+
+          if (
+            RETRYABLE_HTTP_STATUSES.has(res.status) &&
+            attempt < maxAttempts - 1
+          ) {
+            await delayMs(UPLOAD_RETRY_DELAYS_MS[attempt]);
+            continue;
+          }
+
+          throw new UploadFailureError(
+            data?.error ||
+              `Upload failed for "${node.name}" (HTTP ${res.status}).`,
+            rawBytes
+          );
+        } catch (err) {
+          window.clearTimeout(timeoutId);
+          if (err instanceof UploadFailureError) {
+            throw err;
+          }
+          lastError = err;
+
+          if (isNetworkFetchError(err) && attempt < maxAttempts - 1) {
+            await delayMs(UPLOAD_RETRY_DELAYS_MS[attempt]);
+            continue;
+          }
+
+          throw new UploadFailureError(
+            formatFriendlyUploadError(err, node.name),
+            rawBytes
+          );
+        }
+      }
+
+      throw new UploadFailureError(
+        formatFriendlyUploadError(lastError, node.name),
+        rawBytes
+      );
     },
     [adminSession]
   );
@@ -368,14 +555,15 @@ export function QrcNavigatorApp() {
     async (node: QrcFileNode, uploadedFile: File) => {
       if (!isAdmin) return;
       setUploadError(null);
-      try {
-        const exactMatch = uploadedFile.name === node.name;
-        const matchKind: StoredFileMeta['matchKind'] = exactMatch
-          ? 'exact-name'
-          : normalizeFilename(uploadedFile.name) === normalizeFilename(node.name)
-          ? 'normalized'
-          : 'manual';
+      setIsProcessingUpload(true);
+      const exactMatch = uploadedFile.name === node.name;
+      const matchKind: StoredFileMeta['matchKind'] = exactMatch
+        ? 'exact-name'
+        : normalizeFilename(uploadedFile.name) === normalizeFilename(node.name)
+        ? 'normalized'
+        : 'manual';
 
+      try {
         const savedMeta = await uploadFileToAppStorage(
           node,
           uploadedFile,
@@ -386,17 +574,23 @@ export function QrcNavigatorApp() {
           ...prev,
           [node.id]: savedMeta,
         }));
+        setFailedUploads((prev) =>
+          prev.filter((item) => item.targetNode.id !== node.id)
+        );
 
         showToast(`Saved "${node.name}" into app files.`);
       } catch (err) {
-        const message =
-          err instanceof Error
-            ? err.message
-            : 'Unable to save file to app storage.';
+        const message = formatFriendlyUploadError(err, node.name);
+        const bufferedBytes =
+          err instanceof UploadFailureError ? err.bufferedBytes : undefined;
         setUploadError(message);
+        recordFailedUpload(node, uploadedFile, matchKind, message, bufferedBytes);
+        showToast(message, 'error');
+      } finally {
+        setIsProcessingUpload(false);
       }
     },
-    [isAdmin, uploadFileToAppStorage, showToast]
+    [isAdmin, uploadFileToAppStorage, recordFailedUpload, showToast]
   );
 
   const handleProcessIncomingFiles = useCallback(
@@ -410,53 +604,87 @@ export function QrcNavigatorApp() {
           allowNormalized: allowNormalizedMatch,
         });
 
-        const savedMetaUpdates: Record<string, StoredFileMeta> = {};
+        let skippedExistingCount = 0;
+        const filesToUpload = skipAlreadyUploaded
+          ? matched.filter((item) => {
+              if (storedMetaMap[item.targetNode.id]) {
+                skippedExistingCount += 1;
+                return false;
+              }
+              return true;
+            })
+          : matched;
+
+        setUploadProgress(
+          filesToUpload.length > 0
+            ? {
+                completed: 0,
+                total: filesToUpload.length,
+                currentName: filesToUpload[0]?.targetNode.name,
+              }
+            : null
+        );
+
         const reportEntries: UploadReportEntry[] = [];
         const errors: string[] = [];
+        let completedCount = 0;
 
-        // Upload matched files in small concurrent batches to public/qrc-files/
-        const concurrency = 4;
-        for (let i = 0; i < matched.length; i += concurrency) {
-          const chunk = matched.slice(i, i + concurrency);
-          const results = await Promise.allSettled(
-            chunk.map(async (item) => {
-              const meta = await uploadFileToAppStorage(
-                item.targetNode,
-                item.file,
-                item.matchKind
-              );
-              return { item, meta };
-            })
-          );
+        // Upload matched files sequentially (concurrency = 1) with automatic retries
+        // so the server and proxy stay stable and every saved file updates live.
+        for (const item of filesToUpload) {
+          setUploadProgress({
+            completed: completedCount,
+            total: filesToUpload.length,
+            currentName: item.targetNode.name,
+          });
 
-          for (const res of results) {
-            if (res.status === 'fulfilled') {
-              const { item, meta } = res.value;
-              savedMetaUpdates[item.targetNode.id] = meta;
-              reportEntries.push({
-                nodeId: item.targetNode.id,
-                targetName: item.targetNode.name,
-                uploadedName: item.file.name,
-                matchKind: item.matchKind,
-                expectedBytes: item.targetNode.expectedBytes,
-                actualBytes: meta.actualBytes,
-              });
-            } else {
-              const msg =
-                res.reason instanceof Error
-                  ? res.reason.message
-                  : 'Upload failed.';
-              errors.push(msg);
-            }
+          try {
+            const meta = await uploadFileToAppStorage(
+              item.targetNode,
+              item.file,
+              item.matchKind
+            );
+
+            setStoredMetaMap((prev) => ({
+              ...prev,
+              [item.targetNode.id]: meta,
+            }));
+            setFailedUploads((prev) =>
+              prev.filter((f) => f.targetNode.id !== item.targetNode.id)
+            );
+
+            reportEntries.push({
+              nodeId: item.targetNode.id,
+              targetName: item.targetNode.name,
+              uploadedName: item.file.name,
+              matchKind: item.matchKind,
+              expectedBytes: item.targetNode.expectedBytes,
+              actualBytes: meta.actualBytes,
+            });
+          } catch (err) {
+            const msg = formatFriendlyUploadError(err, item.targetNode.name);
+            const bufferedBytes =
+              err instanceof UploadFailureError ? err.bufferedBytes : undefined;
+            errors.push(msg);
+            recordFailedUpload(
+              item.targetNode,
+              item.file,
+              item.matchKind,
+              msg,
+              bufferedBytes
+            );
           }
+
+          completedCount += 1;
+          setUploadProgress({
+            completed: completedCount,
+            total: filesToUpload.length,
+            currentName: item.targetNode.name,
+          });
         }
 
         const savedCount = reportEntries.length;
         if (savedCount > 0) {
-          setStoredMetaMap((prev) => ({
-            ...prev,
-            ...savedMetaUpdates,
-          }));
           setLastBatchReport(reportEntries);
         }
 
@@ -465,42 +693,200 @@ export function QrcNavigatorApp() {
         }
 
         if (errors.length > 0) {
-          setUploadError(
+          const errMsg =
             errors.length === 1
               ? errors[0]
-              : `${errors.length} files failed to upload (${errors[0]}).`
-          );
+              : `${errors.length} files were interrupted and added to the Retry queue below.`;
+          setUploadError(errMsg);
+          if (savedCount === 0) {
+            showToast(errMsg, 'error');
+          }
         }
+
+        const skippedSuffix =
+          skippedExistingCount > 0
+            ? ` (${skippedExistingCount} already uploaded skipped)`
+            : '';
 
         if (savedCount > 0 && unmatched.length === 0) {
           showToast(
             `Saved ${savedCount} ${
               savedCount === 1 ? 'file' : 'files'
-            } into app files.`
+            } into app files${skippedSuffix}.`
           );
         } else if (savedCount > 0 && unmatched.length > 0) {
           showToast(
-            `Saved ${savedCount} into app files; ${unmatched.length} ready for manual assignment.`
+            `Saved ${savedCount} into app files${skippedSuffix}; ${unmatched.length} ready for manual assignment.`
           );
-        } else if (unmatched.length > 0) {
+        } else if (unmatched.length > 0 && errors.length === 0) {
           showToast(
             `${unmatched.length} ${
               unmatched.length === 1 ? 'file needs' : 'files need'
-            } manual assignment.`
+            } manual assignment${skippedSuffix}.`
+          );
+        } else if (
+          savedCount === 0 &&
+          errors.length === 0 &&
+          skippedExistingCount > 0
+        ) {
+          showToast(
+            `All ${skippedExistingCount} matched files are already saved in app files.`
           );
         }
       } catch (err) {
-        setUploadError(
-          err instanceof Error
-            ? err.message
-            : 'Error while saving uploaded files.'
-        );
+        const message = formatFriendlyUploadError(err, 'selected files');
+        setUploadError(message);
+        showToast(message, 'error');
       } finally {
         setIsProcessingUpload(false);
+        setUploadProgress(null);
       }
     },
-    [isAdmin, allowNormalizedMatch, uploadFileToAppStorage, showToast]
+    [
+      isAdmin,
+      allowNormalizedMatch,
+      skipAlreadyUploaded,
+      storedMetaMap,
+      uploadFileToAppStorage,
+      recordFailedUpload,
+      showToast,
+    ]
   );
+
+  const handleRetryFailedSingle = useCallback(
+    async (failedId: string) => {
+      if (!isAdmin) return;
+      const item = failedUploads.find((f) => f.id === failedId);
+      if (!item) return;
+
+      setUploadError(null);
+      setIsProcessingUpload(true);
+      setUploadProgress({
+        completed: 0,
+        total: 1,
+        currentName: item.targetNode.name,
+      });
+
+      try {
+        const meta = await uploadFileToAppStorage(
+          item.targetNode,
+          item.file,
+          item.matchKind
+        );
+        setStoredMetaMap((prev) => ({
+          ...prev,
+          [item.targetNode.id]: meta,
+        }));
+        setFailedUploads((prev) => prev.filter((f) => f.id !== failedId));
+        setLastBatchReport((prev) => [
+          {
+            nodeId: item.targetNode.id,
+            targetName: item.targetNode.name,
+            uploadedName: item.file.name,
+            matchKind: item.matchKind,
+            expectedBytes: item.targetNode.expectedBytes,
+            actualBytes: meta.actualBytes,
+          },
+          ...prev,
+        ]);
+        showToast(`Saved "${item.targetNode.name}" into app files.`);
+      } catch (err) {
+        const message = formatFriendlyUploadError(err, item.targetNode.name);
+        setUploadError(message);
+        setFailedUploads((prev) =>
+          prev.map((f) => (f.id === failedId ? { ...f, error: message } : f))
+        );
+        showToast(message, 'error');
+      } finally {
+        setIsProcessingUpload(false);
+        setUploadProgress(null);
+      }
+    },
+    [isAdmin, failedUploads, uploadFileToAppStorage, showToast]
+  );
+
+  const handleRetryFailedAll = useCallback(async () => {
+    if (!isAdmin || failedUploads.length === 0) return;
+    const queueSnapshot = [...failedUploads];
+    setUploadError(null);
+    setIsProcessingUpload(true);
+    setUploadProgress({
+      completed: 0,
+      total: queueSnapshot.length,
+      currentName: queueSnapshot[0]?.targetNode.name,
+    });
+
+    let savedCount = 0;
+    let remainingErrors = 0;
+
+    try {
+      for (let i = 0; i < queueSnapshot.length; i += 1) {
+        const item = queueSnapshot[i];
+        setUploadProgress({
+          completed: i,
+          total: queueSnapshot.length,
+          currentName: item.targetNode.name,
+        });
+
+        try {
+          const meta = await uploadFileToAppStorage(
+            item.targetNode,
+            item.file,
+            item.matchKind
+          );
+          savedCount += 1;
+          setStoredMetaMap((prev) => ({
+            ...prev,
+            [item.targetNode.id]: meta,
+          }));
+          setFailedUploads((prev) => prev.filter((f) => f.id !== item.id));
+          setLastBatchReport((prev) => [
+            {
+              nodeId: item.targetNode.id,
+              targetName: item.targetNode.name,
+              uploadedName: item.file.name,
+              matchKind: item.matchKind,
+              expectedBytes: item.targetNode.expectedBytes,
+              actualBytes: meta.actualBytes,
+            },
+            ...prev,
+          ]);
+        } catch (err) {
+          remainingErrors += 1;
+          const message = formatFriendlyUploadError(err, item.targetNode.name);
+          setFailedUploads((prev) =>
+            prev.map((f) => (f.id === item.id ? { ...f, error: message } : f))
+          );
+        }
+      }
+
+      if (remainingErrors > 0) {
+        const msg = `${remainingErrors} ${
+          remainingErrors === 1 ? 'file still failed' : 'files still failed'
+        } to upload. You can retry again shortly.`;
+        setUploadError(msg);
+        showToast(
+          savedCount > 0
+            ? `Saved ${savedCount} files; ${remainingErrors} still waiting to retry.`
+            : msg,
+          'error'
+        );
+      } else if (savedCount > 0) {
+        showToast(
+          `Retried and saved ${savedCount} ${
+            savedCount === 1 ? 'file' : 'files'
+          } into app files.`
+        );
+      }
+    } finally {
+      setIsProcessingUpload(false);
+      setUploadProgress(null);
+    }
+  }, [isAdmin, failedUploads, uploadFileToAppStorage, showToast]);
+
+  const handleDismissFailed = useCallback((failedId: string) => {
+    setFailedUploads((prev) => prev.filter((item) => item.id !== failedId));
+  }, []);
 
   const handleAssignUnmatched = useCallback(
     async (unmatchedId: string, targetNodeId: string) => {
@@ -510,6 +896,7 @@ export function QrcNavigatorApp() {
       if (!item || !targetNode) return;
 
       setUploadError(null);
+      setIsProcessingUpload(true);
       try {
         const meta = await uploadFileToAppStorage(
           targetNode,
@@ -521,6 +908,9 @@ export function QrcNavigatorApp() {
           [targetNode.id]: meta,
         }));
         setUnmatchedQueue((prev) => prev.filter((u) => u.id !== unmatchedId));
+        setFailedUploads((prev) =>
+          prev.filter((f) => f.targetNode.id !== targetNode.id)
+        );
         setLastBatchReport((prev) => [
           {
             nodeId: targetNode.id,
@@ -534,11 +924,11 @@ export function QrcNavigatorApp() {
         ]);
         showToast(`Assigned and saved "${targetNode.name}" into app files.`);
       } catch (err) {
-        setUploadError(
-          err instanceof Error
-            ? err.message
-            : 'Unable to assign file to app storage.'
-        );
+        const message = formatFriendlyUploadError(err, targetNode.name);
+        setUploadError(message);
+        showToast(message, 'error');
+      } finally {
+        setIsProcessingUpload(false);
       }
     },
     [isAdmin, unmatchedQueue, uploadFileToAppStorage, showToast]
@@ -561,16 +951,21 @@ export function QrcNavigatorApp() {
           }
         );
 
+        const data = await readJsonSafe<{ error?: string }>(res);
+
         if (res.status === 401) {
           setAdminSession(null);
-          setActiveTab((tab) => (tab === 'upload' ? 'browse' : tab));
-          setUploadError('Admin session expired. Please sign in again.');
+          setShowAdminModal(true);
+          const msg = 'Admin session expired. Please sign in again.';
+          setUploadError(msg);
+          showToast(msg, 'error');
           return;
         }
 
         if (!res.ok) {
-          const data = (await res.json()) as { error?: string };
-          setUploadError(data.error || 'Failed to remove file from app storage.');
+          const msg = data?.error || 'Failed to remove file from app storage.';
+          setUploadError(msg);
+          showToast(msg, 'error');
           return;
         }
 
@@ -585,7 +980,9 @@ export function QrcNavigatorApp() {
           showToast(`Removed "${node.name}" from app files.`);
         }
       } catch {
-        setUploadError('Network error while removing file.');
+        const msg = 'Network error while removing file.';
+        setUploadError(msg);
+        showToast(msg, 'error');
       }
     },
     [isAdmin, adminSession, showToast]
@@ -602,13 +999,17 @@ export function QrcNavigatorApp() {
 
       if (res.status === 401) {
         setAdminSession(null);
-        setActiveTab((tab) => (tab === 'upload' ? 'browse' : tab));
-        setUploadError('Admin session expired. Please sign in again.');
+        setShowAdminModal(true);
+        const msg = 'Admin session expired. Please sign in again.';
+        setUploadError(msg);
+        showToast(msg, 'error');
         return;
       }
 
       if (!res.ok) {
-        setUploadError('Failed to clear files from app storage.');
+        const msg = 'Failed to clear files from app storage.';
+        setUploadError(msg);
+        showToast(msg, 'error');
         return;
       }
 
@@ -617,7 +1018,9 @@ export function QrcNavigatorApp() {
       setLastBatchReport([]);
       showToast('Cleared all QRC files from app storage.');
     } catch {
-      setUploadError('Network error while clearing files.');
+      const msg = 'Network error while clearing files.';
+      setUploadError(msg);
+      showToast(msg, 'error');
     }
   }, [isAdmin, adminSession, showToast]);
 
@@ -1406,13 +1809,20 @@ export function QrcNavigatorApp() {
                     storedMetaMap={storedMetaMap}
                     allowNormalizedMatch={allowNormalizedMatch}
                     onToggleNormalizedMatch={setAllowNormalizedMatch}
+                    skipAlreadyUploaded={skipAlreadyUploaded}
+                    onToggleSkipAlreadyUploaded={setSkipAlreadyUploaded}
                     unmatchedQueue={unmatchedQueue}
+                    failedUploads={failedUploads}
                     lastBatchReport={lastBatchReport}
                     isProcessingUpload={isProcessingUpload}
+                    uploadProgress={uploadProgress}
                     uploadError={uploadError}
                     onProcessIncomingFiles={handleProcessIncomingFiles}
                     onAssignUnmatched={handleAssignUnmatched}
                     onDismissUnmatched={handleDismissUnmatched}
+                    onRetryFailedAll={handleRetryFailedAll}
+                    onRetryFailedSingle={handleRetryFailedSingle}
+                    onDismissFailed={handleDismissFailed}
                     onQuickUploadSingle={handleUploadSingleForNode}
                     onDeleteStoredFile={handleDeleteStoredFile}
                     onClearAllFiles={handleClearAllFiles}
@@ -1470,24 +1880,35 @@ export function QrcNavigatorApp() {
 
         {/* Subtle Non-Intrusive Toast Notification */}
         <AnimatePresence>
-          {toastMessage && (
+          {toast && (
             <motion.div
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 8 }}
               transition={{ duration: 0.16 }}
-              role="status"
+              role={toast.type === 'error' ? 'alert' : 'status'}
               aria-live="polite"
-              className="fixed bottom-20 md:bottom-6 right-4 left-4 sm:left-auto sm:max-w-md z-40 bg-[#0B1E3D] text-white px-4 py-3 rounded-xl shadow-lg flex items-center gap-2.5 text-sm"
+              className={`fixed bottom-20 md:bottom-6 right-4 left-4 sm:left-auto sm:max-w-md z-50 px-4 py-3 rounded-xl shadow-lg flex items-center gap-2.5 text-sm ${
+                toast.type === 'error'
+                  ? 'bg-red-700 text-white'
+                  : 'bg-[#0B1E3D] text-white'
+              }`}
             >
-              <CheckCircle2
-                className="w-4 h-4 text-emerald-400 shrink-0"
-                aria-hidden="true"
-              />
-              <span className="flex-1 min-w-0">{toastMessage}</span>
+              {toast.type === 'error' ? (
+                <AlertCircle
+                  className="w-4 h-4 text-red-200 shrink-0"
+                  aria-hidden="true"
+                />
+              ) : (
+                <CheckCircle2
+                  className="w-4 h-4 text-emerald-400 shrink-0"
+                  aria-hidden="true"
+                />
+              )}
+              <span className="flex-1 min-w-0">{toast.message}</span>
               <button
                 type="button"
-                onClick={() => setToastMessage(null)}
+                onClick={() => setToast(null)}
                 aria-label="Dismiss notification"
                 className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-white/70 hover:text-white"
               >
@@ -1503,8 +1924,13 @@ export function QrcNavigatorApp() {
           storedMeta={activeFile ? storedMetaMap[activeFile.id] : undefined}
           isPinned={activeFile ? pinnedSet.has(activeFile.id) : false}
           isAdmin={isAdmin}
+          isUploading={isProcessingUpload}
+          uploadError={uploadError}
           note={activeFile ? notes[activeFile.id] ?? '' : ''}
-          onClose={() => setActiveFileId(null)}
+          onClose={() => {
+            setActiveFileId(null);
+            setUploadError(null);
+          }}
           onTogglePin={handleTogglePin}
           onSaveNote={handleSaveNote}
           onUploadFileForNode={handleUploadSingleForNode}

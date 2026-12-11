@@ -25,9 +25,18 @@ const globalForAdminAuth = globalThis as typeof globalThis & {
 function getStore(): AdminAuthGlobalStore {
   if (!globalForAdminAuth.__qrcAdminAuthStore) {
     const envSecret = process.env.ADMIN_SESSION_SECRET?.trim();
+    const envAdminPassword = process.env.ADMIN_PASSWORD;
     const sessionSecret =
       envSecret && envSecret.length >= 16
-        ? crypto.createHash('sha256').update(envSecret).digest()
+        ? crypto
+            .createHmac('sha256', envSecret)
+            .update('qrc-navigator-session-key-v1')
+            .digest()
+        : envAdminPassword && envAdminPassword.length > 0
+        ? crypto
+            .createHmac('sha256', envAdminPassword)
+            .update('qrc-navigator-session-key-v1')
+            .digest()
         : crypto.randomBytes(32);
 
     globalForAdminAuth.__qrcAdminAuthStore = {

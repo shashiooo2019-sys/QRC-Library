@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import {
   ALL_QRC_FILES,
   FILE_BY_ID,
@@ -12,6 +13,18 @@ const META_FILE_PATH = path.resolve(BASE_DIR, '.qrc-meta.json');
 export const MAX_QRC_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB per file
 
 type MetaStore = Record<string, StoredFileMeta>;
+
+// Serialize metadata JSON updates to prevent concurrent upload race conditions
+let metaLockChain: Promise<void> = Promise.resolve();
+
+function withMetaLock<T>(task: () => Promise<T>): Promise<T> {
+  const run = metaLockChain.then(task, task);
+  metaLockChain = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
 
 export function resolveSafeNodePath(node: QrcFileNode): string {
   const target = path.resolve(BASE_DIR, ...node.folderPath, node.name);
@@ -26,8 +39,8 @@ export function detectVerifiedMimeType(
   expectedType: 'pdf' | 'png'
 ): string | null {
   if (expectedType === 'pdf') {
-    // PDF specification allows %PDF- header within the first 1024 bytes
-    const headerSlice = buffer.subarray(0, Math.min(buffer.length, 1024));
+    // Allow %PDF- header within the first 4096 bytes to handle PDFs with preambles
+    const headerSlice = buffer.subarray(0, Math.min(buffer.length, 4096));
     if (headerSlice.includes(Buffer.from('%PDF-'))) {
       return 'application/pdf';
     }
@@ -82,9 +95,14 @@ async function readMetaStore(): Promise<MetaStore> {
   return {};
 }
 
-async function writeMetaStore(store: MetaStore): Promise<void> {
+async function writeMetaStoreAtomic(store: MetaStore): Promise<void> {
   await fs.mkdir(BASE_DIR, { recursive: true });
-  await fs.writeFile(META_FILE_PATH, JSON.stringify(store, null, 2), 'utf8');
+  const tmpPath = path.resolve(
+    BASE_DIR,
+    `.qrc-meta.${crypto.randomBytes(6).toString('hex')}.tmp`
+  );
+  await fs.writeFile(tmpPath, JSON.stringify(store, null, 2), 'utf8');
+  await fs.rename(tmpPath, META_FILE_PATH);
 }
 
 /**
@@ -152,8 +170,8 @@ export async function saveFileToAppDirectory(params: {
       ok: false,
       error:
         node.fileType === 'pdf'
-          ? 'File does not appear to be a valid PDF document.'
-          : 'File does not appear to be a valid PNG/image file.',
+          ? `"${params.originalUploadName}" does not appear to be a valid PDF document.`
+          : `"${params.originalUploadName}" does not appear to be a valid PNG/image file.`,
       status: 400,
     };
   }
@@ -179,9 +197,11 @@ export async function saveFileToAppDirectory(params: {
     matchKind: params.matchKind,
   };
 
-  const store = await readMetaStore();
-  store[node.id] = meta;
-  await writeMetaStore(store);
+  await withMetaLock(async () => {
+    const store = await readMetaStore();
+    store[node.id] = meta;
+    await writeMetaStoreAtomic(store);
+  });
 
   const relativeAppPath = path
     .relative(process.cwd(), targetPath)
@@ -224,9 +244,11 @@ export async function deleteFileFromAppDirectory(
     // Already removed
   }
 
-  const store = await readMetaStore();
-  delete store[node.id];
-  await writeMetaStore(store);
+  await withMetaLock(async () => {
+    const store = await readMetaStore();
+    delete store[node.id];
+    await writeMetaStoreAtomic(store);
+  });
   return true;
 }
 
@@ -242,5 +264,7 @@ export async function clearAllFilesFromAppDirectory(): Promise<void> {
     })
   );
 
-  await writeMetaStore({});
+  await withMetaLock(async () => {
+    await writeMetaStoreAtomic({});
+  });
 }

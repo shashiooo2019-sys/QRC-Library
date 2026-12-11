@@ -8,6 +8,9 @@ import {
   verifyAdminCredentials,
 } from '@/lib/admin-auth';
 
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+
 function getClientKey(req: NextRequest): string {
   const forwarded = req.headers.get('x-forwarded-for');
   if (forwarded) {

@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isSetupRequired, verifyBearerToken } from '@/lib/admin-auth';
 
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+
 export async function GET(req: NextRequest) {
   const auth = verifyBearerToken(req.headers.get('authorization'));
   return NextResponse.json(

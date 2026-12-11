@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -61,6 +62,8 @@ interface DocumentViewerModalProps {
   storedMeta?: StoredFileMeta;
   isPinned: boolean;
   isAdmin: boolean;
+  isUploading: boolean;
+  uploadError: string | null;
   note: string;
   onClose: () => void;
   onTogglePin: (fileId: string) => void;
@@ -165,6 +168,8 @@ interface DocumentViewerInnerProps {
   storedMeta?: StoredFileMeta;
   isPinned: boolean;
   isAdmin: boolean;
+  isUploading: boolean;
+  uploadError: string | null;
   note: string;
   onClose: () => void;
   onTogglePin: (fileId: string) => void;
@@ -178,6 +183,8 @@ function DocumentViewerInner({
   storedMeta,
   isPinned,
   isAdmin,
+  isUploading,
+  uploadError,
   note,
   onClose,
   onTogglePin,
@@ -436,12 +443,18 @@ function DocumentViewerInner({
               : '.pdf,application/pdf'
           }
           className="sr-only"
-          onChange={(e) => {
-            const picked = e.target.files?.[0];
+          onChange={async (e) => {
+            const inputEl = e.currentTarget;
+            const picked = inputEl.files?.[0];
             if (picked) {
-              void handleDirectUpload(picked);
+              try {
+                await handleDirectUpload(picked);
+              } finally {
+                inputEl.value = '';
+              }
+            } else {
+              inputEl.value = '';
             }
-            e.target.value = '';
           }}
         />
       )}
@@ -770,13 +783,37 @@ function DocumentViewerInner({
 
                   {isAdmin && (
                     <div className="mt-6 flex flex-col gap-2.5">
+                      {uploadError && (
+                        <div
+                          role="alert"
+                          className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-red-800 flex items-start gap-2"
+                        >
+                          <AlertCircle
+                            className="w-4 h-4 shrink-0 mt-0.5"
+                            aria-hidden="true"
+                          />
+                          <span>{uploadError}</span>
+                        </div>
+                      )}
                       <button
                         type="button"
+                        disabled={isUploading}
                         onClick={() => uploadInputRef.current?.click()}
-                        className="w-full min-h-[48px] px-5 rounded-xl bg-[#0B1E3D] text-white text-sm font-medium inline-flex items-center justify-center gap-2 hover:bg-[#142D57] active:scale-[0.99] transition-all"
+                        className="w-full min-h-[48px] px-5 rounded-xl bg-[#0B1E3D] text-white text-sm font-medium inline-flex items-center justify-center gap-2 hover:bg-[#142D57] active:scale-[0.99] transition-all disabled:opacity-60"
                       >
-                        <Upload className="w-4 h-4" aria-hidden="true" />
-                        <span>Upload this file</span>
+                        {isUploading ? (
+                          <Loader2
+                            className="w-4 h-4 animate-spin"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Upload className="w-4 h-4" aria-hidden="true" />
+                        )}
+                        <span>
+                          {isUploading
+                            ? 'Uploading into app files...'
+                            : 'Upload this file'}
+                        </span>
                       </button>
                       <p className="text-center text-xs text-slate-400">
                         Or drag and drop the file directly onto this card

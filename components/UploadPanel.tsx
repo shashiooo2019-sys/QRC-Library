@@ -37,17 +37,32 @@ export interface UploadReportEntry {
   actualBytes: number;
 }
 
+export interface FailedUploadItem {
+  id: string;
+  targetNode: QrcFileNode;
+  file: File;
+  matchKind: StoredFileMeta['matchKind'];
+  error: string;
+}
+
 interface UploadPanelProps {
   storedMetaMap: Record<string, StoredFileMeta>;
   allowNormalizedMatch: boolean;
   onToggleNormalizedMatch: (next: boolean) => void;
+  skipAlreadyUploaded: boolean;
+  onToggleSkipAlreadyUploaded: (next: boolean) => void;
   unmatchedQueue: UnmatchedUploadItem[];
+  failedUploads: FailedUploadItem[];
   lastBatchReport: UploadReportEntry[];
   isProcessingUpload: boolean;
+  uploadProgress: { completed: number; total: number; currentName?: string } | null;
   uploadError: string | null;
   onProcessIncomingFiles: (files: IncomingUploadFile[]) => Promise<void>;
   onAssignUnmatched: (unmatchedId: string, targetNodeId: string) => Promise<void>;
   onDismissUnmatched: (unmatchedId: string) => void;
+  onRetryFailedAll: () => Promise<void>;
+  onRetryFailedSingle: (failedId: string) => Promise<void>;
+  onDismissFailed: (failedId: string) => void;
   onQuickUploadSingle: (node: QrcFileNode, file: File) => Promise<void>;
   onDeleteStoredFile: (nodeId: string) => Promise<void>;
   onClearAllFiles: () => Promise<void>;
@@ -58,13 +73,20 @@ export function UploadPanel({
   storedMetaMap,
   allowNormalizedMatch,
   onToggleNormalizedMatch,
+  skipAlreadyUploaded,
+  onToggleSkipAlreadyUploaded,
   unmatchedQueue,
+  failedUploads,
   lastBatchReport,
   isProcessingUpload,
+  uploadProgress,
   uploadError,
   onProcessIncomingFiles,
   onAssignUnmatched,
   onDismissUnmatched,
+  onRetryFailedAll,
+  onRetryFailedSingle,
+  onDismissFailed,
   onQuickUploadSingle,
   onDeleteStoredFile,
   onClearAllFiles,
@@ -73,11 +95,11 @@ export function UploadPanel({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const singleFileInputRef = useRef<HTMLInputElement>(null);
+  const singleTargetNodeRef = useRef<QrcFileNode | null>(null);
 
   const [isDragging, setIsDragging] = useState(false);
   const [checklistFilter, setChecklistFilter] = useState<'pending' | 'uploaded' | 'all'>('pending');
   const [checklistQuery, setChecklistQuery] = useState('');
-  const [singleTargetNode, setSingleTargetNode] = useState<QrcFileNode | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [manualSelections, setManualSelections] = useState<Record<string, string>>({});
 
@@ -129,7 +151,8 @@ export function UploadPanel({
   const handleFilesSelected = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
-    const files = Array.from(e.target.files ?? []);
+    const inputEl = e.currentTarget;
+    const files = Array.from(inputEl.files ?? []);
     if (files.length > 0) {
       const incoming: IncomingUploadFile[] = files
         .filter((f) => !f.name.startsWith('.'))
@@ -139,9 +162,14 @@ export function UploadPanel({
             (file as File & { webkitRelativePath?: string })
               .webkitRelativePath || undefined,
         }));
-      await onProcessIncomingFiles(incoming);
+      try {
+        await onProcessIncomingFiles(incoming);
+      } finally {
+        inputEl.value = '';
+      }
+    } else {
+      inputEl.value = '';
     }
-    e.target.value = '';
   };
 
   const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
@@ -154,19 +182,34 @@ export function UploadPanel({
   };
 
   const triggerSingleUpload = (node: QrcFileNode) => {
-    setSingleTargetNode(node);
-    singleFileInputRef.current?.click();
+    singleTargetNodeRef.current = node;
+    const input = singleFileInputRef.current;
+    if (input) {
+      input.accept =
+        node.fileType === 'png'
+          ? '.png,image/png,image/*'
+          : '.pdf,application/pdf';
+      input.value = '';
+      input.click();
+    }
   };
 
   const handleSingleFileChange = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
-    const file = e.target.files?.[0];
-    if (file && singleTargetNode) {
-      await onQuickUploadSingle(singleTargetNode, file);
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
+    const targetNode = singleTargetNodeRef.current;
+    singleTargetNodeRef.current = null;
+    if (file && targetNode) {
+      try {
+        await onQuickUploadSingle(targetNode, file);
+      } finally {
+        inputEl.value = '';
+      }
+    } else {
+      inputEl.value = '';
     }
-    setSingleTargetNode(null);
-    e.target.value = '';
   };
 
   return (
@@ -176,7 +219,7 @@ export function UploadPanel({
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".pdf,.png,application/pdf,image/png"
+        accept=".pdf,.png,application/pdf,image/png,image/*"
         className="sr-only"
         onChange={handleFilesSelected}
       />
@@ -190,11 +233,6 @@ export function UploadPanel({
       <input
         ref={singleFileInputRef}
         type="file"
-        accept={
-          singleTargetNode?.fileType === 'png'
-            ? '.png,image/png,image/*'
-            : '.pdf,application/pdf'
-        }
         className="sr-only"
         onChange={handleSingleFileChange}
       />
@@ -260,13 +298,23 @@ export function UploadPanel({
 
           <p className="mt-3 text-base font-semibold text-slate-900">
             {isProcessingUpload
-              ? 'Saving files into app storage...'
+              ? uploadProgress && uploadProgress.total > 0
+                ? `Uploading ${uploadProgress.completed} / ${uploadProgress.total} files into app storage...`
+                : 'Saving files into app storage...'
               : 'Drop PDFs, PNG, or the entire QRC folder here'}
           </p>
           <p className="mt-1 text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
-            Preserves double spaces, parentheses, and{' '}
-            <span className="font-mono">.pdf.pdf</span> filenames during
-            matching.
+            {isProcessingUpload && uploadProgress?.currentName ? (
+              <span className="font-mono text-xs text-slate-700 break-all">
+                {uploadProgress.currentName}
+              </span>
+            ) : (
+              <>
+                Preserves double spaces, parentheses, and{' '}
+                <span className="font-mono">.pdf.pdf</span> filenames during
+                matching.
+              </>
+            )}
           </p>
 
           <div className="mt-5 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3">
@@ -292,28 +340,55 @@ export function UploadPanel({
           </div>
         </div>
 
-        {/* Matching Mode Toggle */}
-        <div className="mt-4 pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="text-xs sm:text-sm text-slate-600">
-            <span className="font-medium text-slate-800">
-              Normalized filename fallback:
-            </span>{' '}
-            When exact match fails, match trimmed/collapsed spaces and case
-            automatically.
+        {/* Upload Options: Normalized Fallback & Skip Already Uploaded */}
+        <div className="mt-4 pt-4 border-t border-slate-100 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs sm:text-sm text-slate-600">
+              <span className="font-medium text-slate-800">
+                Normalized filename fallback:
+              </span>{' '}
+              When exact match fails, match trimmed/collapsed spaces and case
+              automatically.
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={allowNormalizedMatch}
+              onClick={() => onToggleNormalizedMatch(!allowNormalizedMatch)}
+              className={`min-h-[44px] px-4 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-2 transition-colors shrink-0 whitespace-nowrap ${
+                allowNormalizedMatch
+                  ? 'bg-[#0B1E3D] text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              <span>{allowNormalizedMatch ? 'Fallback On' : 'Exact Only'}</span>
+            </button>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={allowNormalizedMatch}
-            onClick={() => onToggleNormalizedMatch(!allowNormalizedMatch)}
-            className={`min-h-[44px] px-4 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-2 transition-colors shrink-0 whitespace-nowrap ${
-              allowNormalizedMatch
-                ? 'bg-[#0B1E3D] text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
-          >
-            <span>{allowNormalizedMatch ? 'Fallback On' : 'Exact Only'}</span>
-          </button>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100">
+            <div className="text-xs sm:text-sm text-slate-600">
+              <span className="font-medium text-slate-800">
+                Skip already uploaded files in batches:
+              </span>{' '}
+              When dropping the full QRC folder, upload only pending files and
+              skip ones already saved.
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={skipAlreadyUploaded}
+              onClick={() => onToggleSkipAlreadyUploaded(!skipAlreadyUploaded)}
+              className={`min-h-[44px] px-4 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-2 transition-colors shrink-0 whitespace-nowrap ${
+                skipAlreadyUploaded
+                  ? 'bg-[#0B1E3D] text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              <span>
+                {skipAlreadyUploaded ? 'Skip Existing On' : 'Overwrite Existing'}
+              </span>
+            </button>
+          </div>
         </div>
 
         {uploadError && (
@@ -326,6 +401,75 @@ export function UploadPanel({
           </div>
         )}
       </section>
+
+      {/* Failed Uploads Recovery Queue */}
+      {failedUploads.length > 0 && (
+        <section className="bg-white rounded-2xl border border-red-300/90 p-5 sm:p-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-semibold text-red-900 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-red-600 shrink-0" aria-hidden="true" />
+                <span>
+                  Interrupted Uploads ({failedUploads.length})
+                </span>
+              </h3>
+              <p className="mt-0.5 text-sm text-slate-600">
+                Your files are still queued in memory. Retry without selecting
+                them again.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              disabled={isProcessingUpload}
+              onClick={() => void onRetryFailedAll()}
+              className="min-h-[44px] px-4 rounded-xl bg-[#0B1E3D] text-white text-sm font-medium inline-flex items-center justify-center gap-2 hover:bg-[#142D57] disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className="w-4 h-4" aria-hidden="true" />
+              <span>Retry All ({failedUploads.length})</span>
+            </button>
+          </div>
+
+          <div className="mt-4 divide-y divide-slate-200/80">
+            {failedUploads.map((item) => (
+              <div
+                key={item.id}
+                className="py-3 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-slate-900 whitespace-pre-wrap break-words">
+                    {item.targetNode.name}
+                  </div>
+                  <div className="mt-0.5 text-xs text-red-700">
+                    {item.error}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isProcessingUpload}
+                    onClick={() => void onRetryFailedSingle(item.id)}
+                    className="min-h-[44px] px-3.5 rounded-xl bg-slate-100 text-slate-800 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-slate-200 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Retry</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isProcessingUpload}
+                    onClick={() => onDismissFailed(item.id)}
+                    aria-label={`Dismiss failed upload ${item.targetNode.name}`}
+                    className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Unmatched Queue: Manual Assignment */}
       {unmatchedQueue.length > 0 && (
