@@ -18,7 +18,9 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const status = await listSyncedQrcFilesInDrive(token);
+    const rootFolderName =
+      req.nextUrl.searchParams.get('rootFolderName') || undefined;
+    const status = await listSyncedQrcFilesInDrive(token, rootFolderName);
     return NextResponse.json(status, {
       headers: { 'Cache-Control': 'no-store' },
     });

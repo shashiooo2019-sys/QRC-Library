@@ -19,14 +19,24 @@ export async function POST(req: NextRequest) {
 
   try {
     let makePublic = false;
+    let rootFolderName: string | undefined;
     try {
-      const body = (await req.json()) as { makePublic?: unknown };
+      const body = (await req.json()) as {
+        makePublic?: unknown;
+        rootFolderName?: unknown;
+      };
       makePublic = body?.makePublic === true;
+      if (typeof body?.rootFolderName === 'string') {
+        rootFolderName = body.rootFolderName;
+      }
     } catch {
       // Empty body is valid
     }
 
-    const hierarchy = await ensureQrcFolderHierarchy(token, { makePublic });
+    const hierarchy = await ensureQrcFolderHierarchy(token, {
+      makePublic,
+      rootFolderName,
+    });
     return NextResponse.json(hierarchy, {
       headers: { 'Cache-Control': 'no-store' },
     });

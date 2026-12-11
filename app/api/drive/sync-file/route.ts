@@ -21,6 +21,7 @@ export async function POST(req: NextRequest) {
     const body = (await req.json()) as {
       nodeId?: unknown;
       parentFolderId?: unknown;
+      rootFolderName?: unknown;
       overwrite?: unknown;
       makePublic?: unknown;
     };
@@ -38,6 +39,10 @@ export async function POST(req: NextRequest) {
       parentFolderId:
         typeof body.parentFolderId === 'string'
           ? body.parentFolderId
+          : undefined,
+      rootFolderName:
+        typeof body.rootFolderName === 'string'
+          ? body.rootFolderName
           : undefined,
       overwrite: body.overwrite === true,
       makePublic: body.makePublic === true,
