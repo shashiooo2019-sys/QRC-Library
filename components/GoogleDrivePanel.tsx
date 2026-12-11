@@ -9,7 +9,9 @@ import {
   CloudUpload,
   ExternalLink,
   FolderOpen,
+  Globe,
   Loader2,
+  Lock,
   LogOut,
   RefreshCw,
   Search,
@@ -39,8 +41,17 @@ import type {
   DriveSyncedFileInfo,
 } from '@/lib/google-drive-server';
 
+export interface PublicDriveSummary {
+  rootFolderUrl: string | null;
+  rootIsPublic: boolean;
+  publicCount: number;
+  updatedAt: number;
+}
+
 interface GoogleDrivePanelProps {
   storedMetaMap: Record<string, StoredFileMeta>;
+  publicDriveSummary: PublicDriveSummary | null;
+  onRefreshAppCatalog: () => Promise<void>;
   onNotify: (message: string, type?: 'success' | 'error') => void;
   onOpenLocalFile: (node: QrcFileNode) => void;
 }
@@ -49,14 +60,17 @@ type ConfirmAction =
   | {
       kind: 'save-batch';
       overwrite: boolean;
+      makePublic: boolean;
       nodes: QrcFileNode[];
       newCount: number;
       overwriteCount: number;
+      makePublicCount: number;
     }
   | {
       kind: 'save-single';
       node: QrcFileNode;
       overwrite: boolean;
+      makePublic: boolean;
     }
   | {
       kind: 'trash-single';
@@ -67,6 +81,7 @@ type ConfirmAction =
 interface FailedDriveSyncItem {
   node: QrcFileNode;
   overwrite: boolean;
+  makePublic: boolean;
   error: string;
 }
 
@@ -86,6 +101,8 @@ function delayMs(ms: number): Promise<void> {
 
 export function GoogleDrivePanel({
   storedMetaMap,
+  publicDriveSummary,
+  onRefreshAppCatalog,
   onNotify,
   onOpenLocalFile,
 }: GoogleDrivePanelProps) {
@@ -100,7 +117,12 @@ export function GoogleDrivePanel({
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [isLoadingStatus, setIsLoadingStatus] = useState(false);
-  const [rootFolderUrl, setRootFolderUrl] = useState<string | null>(null);
+  const [rootFolderUrl, setRootFolderUrl] = useState<string | null>(
+    publicDriveSummary?.rootFolderUrl ?? null
+  );
+  const [rootIsPublic, setRootIsPublic] = useState<boolean>(
+    publicDriveSummary?.rootIsPublic ?? false
+  );
   const [syncedFiles, setSyncedFiles] = useState<
     Record<string, DriveSyncedFileInfo>
   >({});
@@ -159,6 +181,7 @@ export function GoogleDrivePanel({
         }
 
         setRootFolderUrl(data.rootFolderUrl);
+        setRootIsPublic(Boolean(data.rootIsPublic));
         setSyncedFiles(data.syncedFiles || {});
       } catch (err) {
         const msg =
@@ -216,6 +239,7 @@ export function GoogleDrivePanel({
         }
 
         setRootFolderUrl(data.rootFolderUrl);
+        setRootIsPublic(Boolean(data.rootIsPublic));
         setSyncedFiles(data.syncedFiles || {});
         setSyncError(null);
       } catch (err) {
@@ -263,7 +287,6 @@ export function GoogleDrivePanel({
     setDriveUser(null);
     setAccessToken(null);
     setNeedsAuth(true);
-    setRootFolderUrl(null);
     setSyncedFiles({});
     setFailedItems([]);
     setSyncError(null);
@@ -282,8 +305,18 @@ export function GoogleDrivePanel({
     [syncedFiles]
   );
 
-  const unsyncedLocalFiles = useMemo(
-    () => localAvailableFiles.filter((node) => !syncedFiles[node.id]),
+  const publicSyncedCount = useMemo(
+    () =>
+      ALL_QRC_FILES.filter((node) => Boolean(syncedFiles[node.id]?.isPublic))
+        .length,
+    [syncedFiles]
+  );
+
+  const filesNeedingPublicPush = useMemo(
+    () =>
+      localAvailableFiles.filter(
+        (node) => !syncedFiles[node.id] || !syncedFiles[node.id]?.isPublic
+      ),
     [localAvailableFiles, syncedFiles]
   );
 
@@ -305,11 +338,18 @@ export function GoogleDrivePanel({
   }, [filterMode, searchQuery, syncedFiles]);
 
   const ensureFoldersOnServer = useCallback(
-    async (token: string): Promise<DriveFolderMapResult> => {
+    async (
+      token: string,
+      makePublic: boolean
+    ): Promise<DriveFolderMapResult> => {
       const res = await fetch('/api/drive/ensure-folders', {
         method: 'POST',
         cache: 'no-store',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ makePublic }),
       });
       const data = await readJsonSafe<
         DriveFolderMapResult & { error?: string }
@@ -327,6 +367,7 @@ export function GoogleDrivePanel({
       }
 
       setRootFolderUrl(data.rootFolderUrl);
+      setRootIsPublic(Boolean(data.rootIsPublic));
       return data;
     },
     [handleTokenExpired]
@@ -338,6 +379,7 @@ export function GoogleDrivePanel({
       node: QrcFileNode;
       parentFolderId?: string;
       overwrite: boolean;
+      makePublic: boolean;
     }): Promise<{
       status: 'created' | 'updated' | 'skipped';
       file: DriveSyncedFileInfo;
@@ -358,6 +400,7 @@ export function GoogleDrivePanel({
               nodeId: params.node.id,
               parentFolderId: params.parentFolderId,
               overwrite: params.overwrite,
+              makePublic: params.makePublic,
             }),
           });
 
@@ -411,7 +454,7 @@ export function GoogleDrivePanel({
   );
 
   const executeBatchSync = useCallback(
-    async (nodes: QrcFileNode[], overwrite: boolean) => {
+    async (nodes: QrcFileNode[], overwrite: boolean, makePublic: boolean) => {
       const token = accessToken || getGoogleDriveAccessToken();
       if (!token) {
         setNeedsAuth(true);
@@ -424,7 +467,9 @@ export function GoogleDrivePanel({
       setSyncProgress({
         completed: 0,
         total: nodes.length,
-        currentName: 'Preparing QRC folders in Google Drive...',
+        currentName: makePublic
+          ? 'Creating QRC folders in Google Drive & setting public access...'
+          : 'Preparing QRC folders in Google Drive...',
       });
 
       let createdCount = 0;
@@ -433,7 +478,7 @@ export function GoogleDrivePanel({
       const newFailures: FailedDriveSyncItem[] = [];
 
       try {
-        const hierarchy = await ensureFoldersOnServer(token);
+        const hierarchy = await ensureFoldersOnServer(token, makePublic);
 
         for (let i = 0; i < nodes.length; i += 1) {
           if (cancelSyncRef.current) break;
@@ -455,6 +500,7 @@ export function GoogleDrivePanel({
               node,
               parentFolderId,
               overwrite,
+              makePublic,
             });
 
             if (result.status === 'created') createdCount += 1;
@@ -473,7 +519,7 @@ export function GoogleDrivePanel({
               err instanceof Error
                 ? err.message
                 : `Unable to save "${node.name}" to Google Drive.`;
-            newFailures.push({ node, overwrite, error: message });
+            newFailures.push({ node, overwrite, makePublic, error: message });
             if (message.toLowerCase().includes('session expired')) {
               break;
             }
@@ -486,6 +532,9 @@ export function GoogleDrivePanel({
           });
         }
 
+        // Refresh app catalog so User View & Document Viewer immediately pick up the public Drive links
+        await onRefreshAppCatalog();
+
         if (newFailures.length > 0) {
           setFailedItems((prev) => {
             const map = new Map(prev.map((item) => [item.node.id, item]));
@@ -497,28 +546,28 @@ export function GoogleDrivePanel({
           setSyncError(
             `${newFailures.length} ${
               newFailures.length === 1 ? 'file failed' : 'files failed'
-            } to sync to Google Drive. You can retry them below.`
+            } to push to Google Drive. You can retry them below.`
           );
         }
 
-        const totalSaved = createdCount + updatedCount;
+        const totalProcessed = createdCount + updatedCount + skippedCount;
         if (cancelSyncRef.current) {
           onNotify(
-            `Sync paused after saving ${totalSaved} ${
-              totalSaved === 1 ? 'file' : 'files'
-            } to Google Drive.`
+            `Sync paused after processing ${totalProcessed} ${
+              totalProcessed === 1 ? 'file' : 'files'
+            } in Google Drive.`
           );
         } else if (newFailures.length === 0) {
           const parts: string[] = [];
-          if (createdCount > 0) parts.push(`${createdCount} saved`);
+          if (createdCount > 0) parts.push(`${createdCount} uploaded`);
           if (updatedCount > 0) parts.push(`${updatedCount} updated`);
-          if (skippedCount > 0) parts.push(`${skippedCount} already in Drive`);
+          if (skippedCount > 0) parts.push(`${skippedCount} shared publicly`);
           onNotify(
-            `Google Drive sync complete: ${parts.join(', ') || 'up to date'}.`
+            `Google Drive push complete (${parts.join(', ') || 'all synced'}) and linked for deployed app users.`
           );
         } else {
           onNotify(
-            `Saved ${totalSaved} files to Google Drive; ${newFailures.length} need retry.`,
+            `Processed ${totalProcessed} files; ${newFailures.length} need retry.`,
             'error'
           );
         }
@@ -526,7 +575,7 @@ export function GoogleDrivePanel({
         const message =
           err instanceof Error
             ? err.message
-            : 'Unable to sync files to Google Drive.';
+            : 'Unable to push files to Google Drive.';
         setSyncError(message);
         onNotify(message, 'error');
       } finally {
@@ -534,7 +583,13 @@ export function GoogleDrivePanel({
         setSyncProgress(null);
       }
     },
-    [accessToken, ensureFoldersOnServer, syncSingleNodeRequest, onNotify]
+    [
+      accessToken,
+      ensureFoldersOnServer,
+      syncSingleNodeRequest,
+      onRefreshAppCatalog,
+      onNotify,
+    ]
   );
 
   const executeTrashSingle = useCallback(
@@ -573,6 +628,7 @@ export function GoogleDrivePanel({
           delete next[node.id];
           return next;
         });
+        await onRefreshAppCatalog();
         onNotify(`Moved "${node.name}" to Google Drive Trash.`);
       } catch (err) {
         const msg =
@@ -585,7 +641,7 @@ export function GoogleDrivePanel({
         setIsSyncing(false);
       }
     },
-    [accessToken, handleTokenExpired, onNotify]
+    [accessToken, handleTokenExpired, onRefreshAppCatalog, onNotify]
   );
 
   const handleConfirmAction = async () => {
@@ -594,27 +650,42 @@ export function GoogleDrivePanel({
     if (!action) return;
 
     if (action.kind === 'save-batch') {
-      await executeBatchSync(action.nodes, action.overwrite);
+      await executeBatchSync(action.nodes, action.overwrite, action.makePublic);
     } else if (action.kind === 'save-single') {
-      await executeBatchSync([action.node], action.overwrite);
+      await executeBatchSync(
+        [action.node],
+        action.overwrite,
+        action.makePublic
+      );
     } else if (action.kind === 'trash-single') {
       await executeTrashSingle(action.node, action.driveFileId);
     }
   };
 
-  const requestSaveMissingOrAll = () => {
-    const targetNodes = unsyncedLocalFiles;
+  const requestPushAllPublic = () => {
+    const targetNodes =
+      filesNeedingPublicPush.length > 0
+        ? filesNeedingPublicPush
+        : localAvailableFiles;
     if (targetNodes.length === 0) return;
+
+    const newCount = targetNodes.filter((n) => !syncedFiles[n.id]).length;
+    const makePublicCount = targetNodes.filter(
+      (n) => Boolean(syncedFiles[n.id]) && !syncedFiles[n.id]?.isPublic
+    ).length;
+
     setPendingConfirm({
       kind: 'save-batch',
       overwrite: false,
+      makePublic: true,
       nodes: targetNodes,
-      newCount: targetNodes.length,
+      newCount,
       overwriteCount: 0,
+      makePublicCount,
     });
   };
 
-  const requestOverwriteAll = () => {
+  const requestOverwriteAllPublic = () => {
     if (localAvailableFiles.length === 0) return;
     const overwriteCount = localAvailableFiles.filter((n) =>
       Boolean(syncedFiles[n.id])
@@ -623,33 +694,70 @@ export function GoogleDrivePanel({
     setPendingConfirm({
       kind: 'save-batch',
       overwrite: true,
+      makePublic: true,
       nodes: localAvailableFiles,
       newCount,
       overwriteCount,
+      makePublicCount: 0,
     });
   };
 
   const requestRetryFailed = () => {
     if (failedItems.length === 0) return;
     const overwrite = failedItems.some((item) => item.overwrite);
+    const makePublic = failedItems.some((item) => item.makePublic);
     const nodes = failedItems.map((item) => item.node);
     const overwriteCount = overwrite
       ? nodes.filter((n) => Boolean(syncedFiles[n.id])).length
       : 0;
+    const newCount = nodes.filter((n) => !syncedFiles[n.id]).length;
     setPendingConfirm({
       kind: 'save-batch',
       overwrite,
+      makePublic,
       nodes,
-      newCount: nodes.length - overwriteCount,
+      newCount,
       overwriteCount,
+      makePublicCount: makePublic ? nodes.length - newCount - overwriteCount : 0,
     });
   };
 
-  // Unauthenticated / Connect Screen
+  // Unauthenticated / Connect Screen (also shows public Drive library if already published!)
   if (needsAuth || !accessToken) {
     return (
-      <div className="space-y-6">
-        <section className="bg-white rounded-2xl border border-slate-200/90 p-6 sm:p-8 max-w-2xl mx-auto text-center">
+      <div className="space-y-6 max-w-2xl mx-auto">
+        {publicDriveSummary?.rootFolderUrl && (
+          <section className="bg-white rounded-2xl border border-emerald-200 p-5 sm:p-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                  <Globe className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Public Google Drive Library Active</span>
+                </div>
+                <h2 className="mt-1 text-base font-semibold text-slate-900">
+                  {publicDriveSummary.publicCount} / {TOTAL_QRC_FILE_COUNT} QRC
+                  files publicly available
+                </h2>
+                <p className="mt-0.5 text-xs sm:text-sm text-slate-600">
+                  All deployed app users can view these QRC documents directly
+                  without signing in to Google.
+                </p>
+              </div>
+              <a
+                href={publicDriveSummary.rootFolderUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[44px] px-4 rounded-xl bg-[#0B1E3D] text-white text-xs sm:text-sm font-medium hover:bg-[#142D57] inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+              >
+                <FolderOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Open Public QRC Folder</span>
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              </a>
+            </div>
+          </section>
+        )}
+
+        <section className="bg-white rounded-2xl border border-slate-200/90 p-6 sm:p-8 text-center">
           <div className="mx-auto w-14 h-14 rounded-2xl bg-[#0B1E3D]/[0.08] text-[#0B1E3D] flex items-center justify-center">
             <Cloud className="w-7 h-7" aria-hidden="true" />
           </div>
@@ -658,13 +766,19 @@ export function GoogleDrivePanel({
             Connect Google Drive
           </h1>
           <p className="mt-2 text-sm text-slate-600 max-w-lg mx-auto leading-relaxed">
-            Sign in with your Google account to create the{' '}
-            <span className="font-mono text-xs text-slate-800">QRC/</span>{' '}
-            folder hierarchy in your Google Drive and save all{' '}
+            Sign in with Google to push all{' '}
+            <span className="font-mono font-semibold text-slate-800">
+              {totalFolderCount}
+            </span>{' '}
+            folders and{' '}
             <span className="font-mono font-semibold text-slate-800">
               {localAvailableFiles.length}
             </span>{' '}
-            uploaded QRC documents with their exact filenames.
+            QRC files to Google Drive, share them publicly as{' '}
+            <span className="font-medium text-slate-800">
+              Anyone with the link can view
+            </span>
+            , and make them automatically available when this app is deployed.
           </p>
 
           <div className="mt-6 flex justify-center">
@@ -725,27 +839,29 @@ export function GoogleDrivePanel({
           <div className="mt-6 pt-5 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-3 text-left text-xs text-slate-600">
             <div className="rounded-xl bg-slate-50 p-3">
               <div className="font-semibold text-slate-900">
-                App-Only Access
+                Full Folder Tree
               </div>
               <p className="mt-0.5">
-                Only accesses folders and QRC files created by QRC Navigator.
-              </p>
-            </div>
-            <div className="rounded-xl bg-slate-50 p-3">
-              <div className="font-semibold text-slate-900">
-                Exact Folder Tree
-              </div>
-              <p className="mt-0.5">
-                Mirrors all {totalFolderCount} folders and subfolders under{' '}
+                Creates all {totalFolderCount} folders &amp; subfolders under{' '}
                 <span className="font-mono">QRC/</span>.
               </p>
             </div>
             <div className="rounded-xl bg-slate-50 p-3">
               <div className="font-semibold text-slate-900">
-                Explicit Confirmation
+                Public Read Access
               </div>
               <p className="mt-0.5">
-                Always asks before creating, updating, or removing Drive files.
+                Sets <span className="font-medium">Anyone with link</span>{' '}
+                read-only sharing after your confirmation.
+              </p>
+            </div>
+            <div className="rounded-xl bg-slate-50 p-3">
+              <div className="font-semibold text-slate-900">
+                Ready When Deployed
+              </div>
+              <p className="mt-0.5">
+                Saves public Drive links into the app so deployed users need no
+                Google login.
               </p>
             </div>
           </div>
@@ -768,12 +884,14 @@ export function GoogleDrivePanel({
               </span>
             </div>
             <h1 className="mt-1 text-xl font-bold text-slate-900 tracking-tight">
-              Google Drive QRC Sync
+              Google Drive Public QRC Sync
             </h1>
             <p className="mt-1 text-sm text-slate-600 max-w-2xl">
-              Save all uploaded PDF and PNG quick-reference files into your{' '}
+              Push the entire nested{' '}
               <span className="font-mono text-xs text-slate-800">QRC/</span>{' '}
-              Google Drive folder with the exact nested subfolder hierarchy.
+              folder tree ({totalFolderCount} folders) and all{' '}
+              {TOTAL_QRC_FILE_COUNT} QRC files to Google Drive with public
+              read-only sharing so they work automatically when deployed.
             </p>
           </div>
 
@@ -825,12 +943,24 @@ export function GoogleDrivePanel({
                 Google Drive Library Status
               </div>
               <div className="font-mono text-lg font-semibold text-[#0B1E3D] tabular-nums">
-                {syncedCount} / {TOTAL_QRC_FILE_COUNT} files saved in Google
-                Drive
+                {syncedCount} / {TOTAL_QRC_FILE_COUNT} files in Drive ·{' '}
+                {publicSyncedCount} / {TOTAL_QRC_FILE_COUNT} public
               </div>
             </div>
-            <div className="text-xs font-mono text-slate-500 tabular-nums">
-              {syncPercent}% synced · {localAvailableFiles.length} ready in app
+            <div className="flex items-center gap-2 text-xs font-mono text-slate-500 tabular-nums">
+              {rootIsPublic ? (
+                <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                  <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>QRC/ Public</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-slate-500">
+                  <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Not Public Yet</span>
+                </span>
+              )}
+              <span aria-hidden="true">·</span>
+              <span>{syncPercent}% synced</span>
             </div>
           </div>
 
@@ -847,7 +977,7 @@ export function GoogleDrivePanel({
                 <Loader2 className="w-4 h-4 text-[#0B1E3D] animate-spin shrink-0" />
                 <div className="min-w-0">
                   <div className="text-sm font-semibold text-slate-900">
-                    Saving {syncProgress.completed} / {syncProgress.total} to
+                    Pushing {syncProgress.completed} / {syncProgress.total} to
                     Google Drive...
                   </div>
                   {syncProgress.currentName && (
@@ -871,32 +1001,32 @@ export function GoogleDrivePanel({
             </div>
           ) : (
             <div className="mt-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-              {unsyncedLocalFiles.length > 0 && (
+              {filesNeedingPublicPush.length > 0 && (
                 <button
                   type="button"
                   disabled={isLoadingStatus}
-                  onClick={requestSaveMissingOrAll}
+                  onClick={requestPushAllPublic}
                   className="min-h-[48px] px-5 rounded-xl bg-[#0B1E3D] text-white text-sm font-medium hover:bg-[#142D57] active:scale-[0.99] transition-all inline-flex items-center justify-center gap-2 disabled:opacity-50 whitespace-nowrap"
                 >
-                  <CloudUpload className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <Globe className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>
                     {syncedCount === 0
-                      ? `Save All ${unsyncedLocalFiles.length} Files to Google Drive`
-                      : `Save Remaining ${unsyncedLocalFiles.length} Files to Drive`}
+                      ? `Push All ${filesNeedingPublicPush.length} Files to Drive (Public)`
+                      : `Push & Make Public (${filesNeedingPublicPush.length} remaining)`}
                   </span>
                 </button>
               )}
 
-              {syncedCount > 0 && localAvailableFiles.length > 0 && (
+              {localAvailableFiles.length > 0 && (
                 <button
                   type="button"
                   disabled={isLoadingStatus}
-                  onClick={requestOverwriteAll}
+                  onClick={requestOverwriteAllPublic}
                   className="min-h-[48px] px-4 rounded-xl bg-white border border-slate-300 text-slate-800 text-sm font-medium hover:bg-slate-100 active:scale-[0.99] transition-all inline-flex items-center justify-center gap-2 disabled:opacity-50 whitespace-nowrap"
                 >
                   <RefreshCw className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>
-                    Re-sync &amp; Update All ({localAvailableFiles.length})
+                    Re-sync &amp; Update All Public ({localAvailableFiles.length})
                   </span>
                 </button>
               )}
@@ -931,7 +1061,7 @@ export function GoogleDrivePanel({
                 <span>Interrupted Drive Uploads ({failedItems.length})</span>
               </h2>
               <p className="mt-0.5 text-sm text-slate-600">
-                Retry saving these files to Google Drive.
+                Retry pushing these files to Google Drive.
               </p>
             </div>
 
@@ -956,7 +1086,9 @@ export function GoogleDrivePanel({
                   <div className="text-sm font-medium text-slate-900 whitespace-pre-wrap break-words">
                     {item.node.name}
                   </div>
-                  <div className="text-xs text-red-700 mt-0.5">{item.error}</div>
+                  <div className="text-xs text-red-700 mt-0.5">
+                    {item.error}
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -966,6 +1098,7 @@ export function GoogleDrivePanel({
                       kind: 'save-single',
                       node: item.node,
                       overwrite: item.overwrite,
+                      makePublic: item.makePublic,
                     })
                   }
                   className="min-h-[44px] px-3.5 rounded-xl bg-slate-100 text-slate-800 text-xs font-medium inline-flex items-center justify-center gap-1.5 hover:bg-slate-200 disabled:opacity-50 whitespace-nowrap shrink-0"
@@ -1051,6 +1184,7 @@ export function GoogleDrivePanel({
               const localMeta = storedMetaMap[node.id];
               const driveInfo = syncedFiles[node.id];
               const isSynced = Boolean(driveInfo);
+              const isPublic = Boolean(driveInfo?.isPublic);
               const isLocallyAvailable = Boolean(localMeta);
 
               return (
@@ -1068,13 +1202,17 @@ export function GoogleDrivePanel({
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
                       {isSynced ? (
-                        <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
-                          <CheckCircle2
-                            className="w-3.5 h-3.5"
-                            aria-hidden="true"
-                          />
-                          <span>Saved in Drive</span>
-                        </span>
+                        isPublic ? (
+                          <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                            <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Public in Drive</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-slate-700 font-medium">
+                            <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Private in Drive</span>
+                          </span>
+                        )
                       ) : (
                         <span className="inline-flex items-center gap-1 text-amber-700 font-medium">
                           <Clock className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1124,10 +1262,11 @@ export function GoogleDrivePanel({
                             kind: 'save-single',
                             node,
                             overwrite: isSynced,
+                            makePublic: true,
                           })
                         }
                         className={`min-h-[44px] px-3.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 whitespace-nowrap ${
-                          isSynced
+                          isSynced && isPublic
                             ? 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                             : 'bg-[#0B1E3D] text-white hover:bg-[#142D57]'
                         }`}
@@ -1136,7 +1275,13 @@ export function GoogleDrivePanel({
                           className="w-3.5 h-3.5"
                           aria-hidden="true"
                         />
-                        <span>{isSynced ? 'Update' : 'Save'}</span>
+                        <span>
+                          {!isSynced
+                            ? 'Push Public'
+                            : isPublic
+                            ? 'Update'
+                            : 'Make Public'}
+                        </span>
                       </button>
                     )}
 
@@ -1166,7 +1311,7 @@ export function GoogleDrivePanel({
         )}
       </section>
 
-      {/* Mandatory Explicit Confirmation Modal for All Google Drive Write / Delete Actions */}
+      {/* Mandatory Explicit Confirmation Modal for All Google Drive Write / Public Sharing / Delete Actions */}
       {pendingConfirm && (
         <div
           role="dialog"
@@ -1184,11 +1329,11 @@ export function GoogleDrivePanel({
                   ? 'Move File to Google Drive Trash?'
                   : pendingConfirm.kind === 'save-single'
                   ? pendingConfirm.overwrite
-                    ? 'Update Existing File in Google Drive?'
-                    : 'Save File to Google Drive?'
+                    ? 'Update & Share File Publicly in Drive?'
+                    : 'Push & Share File Publicly in Drive?'
                   : pendingConfirm.overwrite
-                  ? 'Update All Files in Google Drive?'
-                  : 'Save QRC Files to Google Drive?'}
+                  ? 'Update All QRC Files Publicly in Drive?'
+                  : 'Push QRC Library Publicly to Google Drive?'}
               </h3>
               <button
                 type="button"
@@ -1204,8 +1349,9 @@ export function GoogleDrivePanel({
               {pendingConfirm.kind === 'trash-single' && (
                 <>
                   <p>
-                    This will move the following file to your Google Drive
-                    Trash (your local app copy will remain intact):
+                    This will move the following file to your Google Drive Trash
+                    and remove its public Drive link from the app (your local
+                    app copy stays intact):
                   </p>
                   <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3 text-xs">
                     <div className="font-medium text-slate-900 break-words">
@@ -1222,8 +1368,8 @@ export function GoogleDrivePanel({
                 <>
                   <p>
                     {pendingConfirm.overwrite
-                      ? 'This will overwrite the existing file contents in your Google Drive QRC folder:'
-                      : 'This will save the following file into your Google Drive QRC folder hierarchy:'}
+                      ? 'This will overwrite the existing file in Google Drive, share it publicly ("Anyone with the link can view"), and save its link into the app:'
+                      : 'This will save the file into your Google Drive QRC folder, share it publicly ("Anyone with the link can view"), and save its link into the app:'}
                   </p>
                   <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3 text-xs">
                     <div className="font-medium text-slate-900 break-words">
@@ -1239,12 +1385,12 @@ export function GoogleDrivePanel({
               {pendingConfirm.kind === 'save-batch' && (
                 <>
                   <p>
-                    QRC Navigator will ensure the nested{' '}
+                    QRC Navigator will create/update the complete nested{' '}
                     <span className="font-mono text-xs text-slate-800">
                       QRC/
                     </span>{' '}
-                    folder structure ({totalFolderCount} folders) exists in your
-                    Google Drive and perform the following changes:
+                    structure ({totalFolderCount} folders) in your Google Drive
+                    and link all public files into the deployed app:
                   </p>
                   <ul className="rounded-xl bg-slate-50 border border-slate-200/80 p-3 text-xs space-y-1.5 text-slate-700">
                     {pendingConfirm.newCount > 0 && (
@@ -1254,7 +1400,19 @@ export function GoogleDrivePanel({
                         </span>{' '}
                         new{' '}
                         {pendingConfirm.newCount === 1 ? 'file' : 'files'} will
-                        be created in Google Drive.
+                        be uploaded to Google Drive.
+                      </li>
+                    )}
+                    {pendingConfirm.makePublicCount > 0 && (
+                      <li>
+                        <span className="font-semibold text-slate-900">
+                          {pendingConfirm.makePublicCount}
+                        </span>{' '}
+                        existing Drive{' '}
+                        {pendingConfirm.makePublicCount === 1
+                          ? 'file'
+                          : 'files'}{' '}
+                        will be updated to public read-only access.
                       </li>
                     )}
                     {pendingConfirm.overwriteCount > 0 && (
@@ -1266,6 +1424,13 @@ export function GoogleDrivePanel({
                         {pendingConfirm.overwriteCount === 1 ? 'file' : 'files'}{' '}
                         in Google Drive will be overwritten with the current app
                         copy.
+                      </li>
+                    )}
+                    {pendingConfirm.makePublic && (
+                      <li className="text-amber-900 font-medium pt-1 border-t border-slate-200">
+                        Public sharing: The QRC folder and all synced files will
+                        be set to &ldquo;Anyone with the link can view&rdquo; so
+                        deployed app users can view them without signing in.
                       </li>
                     )}
                   </ul>
@@ -1293,12 +1458,10 @@ export function GoogleDrivePanel({
                 {pendingConfirm.kind === 'trash-single'
                   ? 'Confirm Move to Trash'
                   : pendingConfirm.kind === 'save-single'
-                  ? pendingConfirm.overwrite
-                    ? 'Confirm Update'
-                    : 'Confirm Save'
+                  ? 'Confirm & Make Public'
                   : pendingConfirm.overwrite
-                  ? 'Confirm & Update All'
-                  : 'Confirm & Save'}
+                  ? 'Confirm & Update Publicly'
+                  : 'Confirm & Push Publicly'}
               </button>
             </div>
           </div>

@@ -22,6 +22,7 @@ export async function POST(req: NextRequest) {
       nodeId?: unknown;
       parentFolderId?: unknown;
       overwrite?: unknown;
+      makePublic?: unknown;
     };
 
     if (typeof body.nodeId !== 'string' || !body.nodeId) {
@@ -39,6 +40,7 @@ export async function POST(req: NextRequest) {
           ? body.parentFolderId
           : undefined,
       overwrite: body.overwrite === true,
+      makePublic: body.makePublic === true,
     });
 
     return NextResponse.json(result, {

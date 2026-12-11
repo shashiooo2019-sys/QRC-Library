@@ -58,7 +58,10 @@ import {
 } from './UploadPanel';
 import { DocumentViewerModal } from './DocumentViewerModal';
 import { AdminLoginModal, type AdminSession } from './AdminLoginModal';
-import { GoogleDrivePanel } from './GoogleDrivePanel';
+import {
+  GoogleDrivePanel,
+  type PublicDriveSummary,
+} from './GoogleDrivePanel';
 
 type NavTab = 'browse' | 'recent' | 'pinned' | 'drive' | 'upload';
 
@@ -146,6 +149,8 @@ export function QrcNavigatorApp() {
   const [storedMetaMap, setStoredMetaMap] = useState<
     Record<string, StoredFileMeta>
   >({});
+  const [publicDriveSummary, setPublicDriveSummary] =
+    useState<PublicDriveSummary | null>(null);
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
   const [recentEntries, setRecentEntries] = useState<RecentFileEntry[]>([]);
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -268,7 +273,11 @@ export function QrcNavigatorApp() {
         if (res.ok) {
           const data = (await res.json()) as {
             files?: Record<string, StoredFileMeta>;
+            driveManifest?: PublicDriveSummary;
           };
+          if (active && data.driveManifest) {
+            setPublicDriveSummary(data.driveManifest);
+          }
           applyHydratedState(data.files ?? {});
           return;
         }
@@ -289,6 +298,25 @@ export function QrcNavigatorApp() {
     return () => {
       active = false;
     };
+  }, []);
+
+  const refreshAppCatalog = useCallback(async () => {
+    try {
+      const res = await fetch('/api/qrc-files', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        files?: Record<string, StoredFileMeta>;
+        driveManifest?: PublicDriveSummary;
+      };
+      if (data.files) {
+        setStoredMetaMap(data.files);
+      }
+      if (data.driveManifest) {
+        setPublicDriveSummary(data.driveManifest);
+      }
+    } catch {
+      // Ignore refresh error when offline
+    }
   }, []);
 
   // Persist UI state to localStorage after hydration
@@ -1811,6 +1839,8 @@ export function QrcNavigatorApp() {
                 >
                   <GoogleDrivePanel
                     storedMetaMap={storedMetaMap}
+                    publicDriveSummary={publicDriveSummary}
+                    onRefreshAppCatalog={refreshAppCatalog}
                     onNotify={showToast}
                     onOpenLocalFile={handleOpenFile}
                   />

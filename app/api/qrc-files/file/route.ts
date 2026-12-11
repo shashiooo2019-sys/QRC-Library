@@ -1,4 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { FILE_BY_ID } from '@/lib/qrc-catalog';
+import { readPublicDriveManifest } from '@/lib/drive-manifest-storage';
+import { fetchPublicDriveFileBuffer } from '@/lib/google-drive-server';
 import { readFileFromAppDirectory } from '@/lib/qrc-server-storage';
 
 export const runtime = 'nodejs';
@@ -26,22 +29,55 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const found = await readFileFromAppDirectory(nodeId);
-  if (!found) {
+  const catalogNode = FILE_BY_ID[nodeId];
+  if (!catalogNode) {
     return NextResponse.json(
-      { error: 'File has not been uploaded to app storage yet.' },
+      { error: 'Unknown QRC file ID.' },
       { status: 404 }
     );
   }
 
-  return new NextResponse(new Uint8Array(found.buffer), {
-    status: 200,
-    headers: {
-      'Content-Type': found.mimeType,
-      'Content-Length': String(found.buffer.length),
-      'Content-Disposition': buildContentDisposition(found.node.name, download),
-      'X-Content-Type-Options': 'nosniff',
-      'Cache-Control': 'no-store',
-    },
-  });
+  const found = await readFileFromAppDirectory(nodeId);
+  if (found) {
+    return new NextResponse(new Uint8Array(found.buffer), {
+      status: 200,
+      headers: {
+        'Content-Type': found.mimeType,
+        'Content-Length': String(found.buffer.length),
+        'Content-Disposition': buildContentDisposition(found.node.name, download),
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  // Fallback: fetch from the app's published public Google Drive mirror
+  const manifest = await readPublicDriveManifest();
+  const driveEntry = manifest.files[nodeId];
+  if (driveEntry?.isPublic && driveEntry.driveFileId) {
+    const remote = await fetchPublicDriveFileBuffer(
+      driveEntry.driveFileId,
+      catalogNode.fileType
+    );
+    if (remote) {
+      return new NextResponse(new Uint8Array(remote.buffer), {
+        status: 200,
+        headers: {
+          'Content-Type': remote.mimeType,
+          'Content-Length': String(remote.buffer.length),
+          'Content-Disposition': buildContentDisposition(
+            catalogNode.name,
+            download
+          ),
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+  }
+
+  return NextResponse.json(
+    { error: 'File has not been uploaded to app storage yet.' },
+    { status: 404 }
+  );
 }

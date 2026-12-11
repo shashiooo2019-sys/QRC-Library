@@ -4,7 +4,16 @@ import {
   FILE_BY_ID,
   type QrcFileNode,
 } from './qrc-catalog';
-import { readFileFromAppDirectory } from './qrc-server-storage';
+import {
+  detectVerifiedMimeType,
+  MAX_QRC_UPLOAD_BYTES,
+  readFileFromAppDirectory,
+} from './qrc-server-storage';
+import {
+  removePublicDriveFileByDriveId,
+  upsertPublicDriveFile,
+  upsertPublicDriveRoot,
+} from './drive-manifest-storage';
 
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
@@ -16,17 +25,20 @@ export interface DriveSyncedFileInfo {
   webViewLink: string | null;
   modifiedTime: string | null;
   size: number | null;
+  isPublic: boolean;
 }
 
 export interface DriveFolderMapResult {
   rootFolderId: string;
   rootFolderUrl: string;
+  rootIsPublic: boolean;
   folderIds: Record<string, string>;
 }
 
 export interface DriveStatusResult {
   rootFolderId: string | null;
   rootFolderUrl: string | null;
+  rootIsPublic: boolean;
   syncedFiles: Record<string, DriveSyncedFileInfo>;
 }
 
@@ -56,6 +68,12 @@ function escapeDriveQueryValue(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
 
+interface RawDrivePermission {
+  id?: string;
+  type?: string;
+  role?: string;
+}
+
 interface RawDriveFile {
   id: string;
   name: string;
@@ -64,6 +82,18 @@ interface RawDriveFile {
   modifiedTime?: string;
   size?: string;
   appProperties?: Record<string, string>;
+  permissions?: RawDrivePermission[];
+}
+
+function hasPublicReaderPermission(
+  permissions?: RawDrivePermission[]
+): boolean {
+  if (!Array.isArray(permissions)) return false;
+  return permissions.some(
+    (p) =>
+      p.type === 'anyone' &&
+      (p.role === 'reader' || p.role === 'commenter' || p.role === 'writer')
+  );
 }
 
 async function driveJsonFetch<T>(
@@ -104,7 +134,7 @@ async function driveJsonFetch<T>(
 async function queryDriveFiles(
   accessToken: string,
   q: string,
-  fields = 'nextPageToken,files(id,name,mimeType,webViewLink,modifiedTime,size,appProperties)'
+  fields = 'nextPageToken,files(id,name,mimeType,webViewLink,modifiedTime,size,appProperties,permissions(id,type,role))'
 ): Promise<RawDriveFile[]> {
   const all: RawDriveFile[] = [];
   let pageToken: string | undefined;
@@ -134,6 +164,28 @@ async function queryDriveFiles(
   return all;
 }
 
+export async function makeDriveItemPublic(
+  accessToken: string,
+  driveItemId: string
+): Promise<boolean> {
+  if (!isValidDriveId(driveItemId)) {
+    throw new DriveApiError('Invalid Google Drive item ID.', 400);
+  }
+
+  await driveJsonFetch<RawDrivePermission>(
+    `${DRIVE_API_BASE}/files/${driveItemId}/permissions?fields=id,type,role`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        role: 'reader',
+        type: 'anyone',
+      }),
+    }
+  );
+  return true;
+}
+
 async function createDriveFolder(
   accessToken: string,
   name: string,
@@ -150,7 +202,7 @@ async function createDriveFolder(
   }
 
   return driveJsonFetch<RawDriveFile>(
-    `${DRIVE_API_BASE}/files?fields=id,name,webViewLink,appProperties`,
+    `${DRIVE_API_BASE}/files?fields=id,name,webViewLink,appProperties,permissions(id,type,role)`,
     accessToken,
     {
       method: 'POST',
@@ -168,7 +220,6 @@ async function findRootFolder(
   );
   if (tagged.length > 0) return tagged[0];
 
-  // Fallback: check for an app-created top-level "QRC" folder in My Drive
   const named = await queryDriveFiles(
     accessToken,
     `mimeType = '${FOLDER_MIME}' and trashed = false and name = 'QRC' and 'root' in parents`
@@ -184,9 +235,12 @@ export async function listSyncedQrcFilesInDrive(
     return {
       rootFolderId: null,
       rootFolderUrl: null,
+      rootIsPublic: false,
       syncedFiles: {},
     };
   }
+
+  const rootIsPublic = hasPublicReaderPermission(root.permissions);
 
   const driveFiles = await queryDriveFiles(
     accessToken,
@@ -201,25 +255,28 @@ export async function listSyncedQrcFilesInDrive(
     syncedFiles[nodeId] = {
       driveFileId: df.id,
       name: df.name,
-      webViewLink:
-        df.webViewLink || `https://drive.google.com/file/d/${df.id}/view`,
+      webViewLink: `https://drive.google.com/file/d/${df.id}/view`,
       modifiedTime: df.modifiedTime || null,
       size:
         parsedSize !== null && Number.isFinite(parsedSize) ? parsedSize : null,
+      isPublic: rootIsPublic || hasPublicReaderPermission(df.permissions),
     };
   }
 
   return {
     rootFolderId: root.id,
-    rootFolderUrl:
-      root.webViewLink || `https://drive.google.com/drive/folders/${root.id}`,
+    rootFolderUrl: `https://drive.google.com/drive/folders/${root.id}`,
+    rootIsPublic,
     syncedFiles,
   };
 }
 
 export async function ensureQrcFolderHierarchy(
-  accessToken: string
+  accessToken: string,
+  options: { makePublic?: boolean } = {}
 ): Promise<DriveFolderMapResult> {
+  const makePublic = options.makePublic === true;
+
   let root = await findRootFolder(accessToken);
   if (!root) {
     root = await createDriveFolder(accessToken, 'QRC', null, {
@@ -229,16 +286,25 @@ export async function ensureQrcFolderHierarchy(
     });
   }
 
+  let rootIsPublic = hasPublicReaderPermission(root.permissions);
+  if (makePublic && !rootIsPublic) {
+    await makeDriveItemPublic(accessToken, root.id);
+    rootIsPublic = true;
+  }
+
   const existingFolders = await queryDriveFiles(
     accessToken,
     `mimeType = '${FOLDER_MIME}' and trashed = false and appProperties has { key='qrcNavigatorApp' and value='true' }`
   );
 
   const folderIds: Record<string, string> = { '': root.id };
+  const folderPublicMap: Record<string, boolean> = { '': rootIsPublic };
   for (const folder of existingFolders) {
     const fid = folder.appProperties?.qrcFolderId;
     if (typeof fid === 'string' && fid.length > 0) {
       folderIds[fid] = folder.id;
+      folderPublicMap[fid] =
+        rootIsPublic || hasPublicReaderPermission(folder.permissions);
     }
   }
 
@@ -248,38 +314,56 @@ export async function ensureQrcFolderHierarchy(
     .sort((a, b) => a.pathSegments.length - b.pathSegments.length);
 
   for (const folder of sortedFolders) {
-    if (folderIds[folder.id]) continue;
+    let driveFolderId = folderIds[folder.id];
+    let isFolderPublic = folderPublicMap[folder.id] ?? false;
 
-    const parentKey = folder.parentPath.join('/');
-    const parentDriveId = folderIds[parentKey] ?? root.id;
+    if (!driveFolderId) {
+      const parentKey = folder.parentPath.join('/');
+      const parentDriveId = folderIds[parentKey] ?? root.id;
 
-    // Check by name under the parent before creating to prevent duplicates
-    const escapedName = escapeDriveQueryValue(folder.name);
-    const existingByName = await queryDriveFiles(
-      accessToken,
-      `mimeType = '${FOLDER_MIME}' and trashed = false and name = '${escapedName}' and '${parentDriveId}' in parents`
-    );
-
-    if (existingByName.length > 0) {
-      folderIds[folder.id] = existingByName[0].id;
-    } else {
-      const created = await createDriveFolder(
+      const escapedName = escapeDriveQueryValue(folder.name);
+      const existingByName = await queryDriveFiles(
         accessToken,
-        folder.name,
-        parentDriveId,
-        {
-          qrcNavigatorApp: 'true',
-          qrcFolderId: folder.id,
-        }
+        `mimeType = '${FOLDER_MIME}' and trashed = false and name = '${escapedName}' and '${parentDriveId}' in parents`
       );
-      folderIds[folder.id] = created.id;
+
+      if (existingByName.length > 0) {
+        driveFolderId = existingByName[0].id;
+        isFolderPublic =
+          rootIsPublic ||
+          hasPublicReaderPermission(existingByName[0].permissions);
+      } else {
+        const created = await createDriveFolder(
+          accessToken,
+          folder.name,
+          parentDriveId,
+          {
+            qrcNavigatorApp: 'true',
+            qrcFolderId: folder.id,
+          }
+        );
+        driveFolderId = created.id;
+        isFolderPublic = rootIsPublic;
+      }
+      folderIds[folder.id] = driveFolderId;
     }
+
+    if (makePublic && !isFolderPublic) {
+      await makeDriveItemPublic(accessToken, driveFolderId);
+    }
+  }
+
+  if (makePublic || rootIsPublic) {
+    await upsertPublicDriveRoot({
+      rootFolderId: root.id,
+      rootIsPublic,
+    });
   }
 
   return {
     rootFolderId: root.id,
-    rootFolderUrl:
-      root.webViewLink || `https://drive.google.com/drive/folders/${root.id}`,
+    rootFolderUrl: `https://drive.google.com/drive/folders/${root.id}`,
+    rootIsPublic,
     folderIds,
   };
 }
@@ -310,10 +394,12 @@ export async function uploadQrcNodeToDrive(params: {
   nodeId: string;
   parentFolderId?: string;
   overwrite: boolean;
+  makePublic?: boolean;
 }): Promise<{
   status: 'created' | 'updated' | 'skipped';
   file: DriveSyncedFileInfo;
 }> {
+  const makePublic = params.makePublic === true;
   const node: QrcFileNode | undefined = FILE_BY_ID[params.nodeId];
   if (!node) {
     throw new DriveApiError('Unknown QRC catalog file ID.', 400);
@@ -329,12 +415,13 @@ export async function uploadQrcNodeToDrive(params: {
 
   let targetParentId = params.parentFolderId;
   if (!targetParentId || !isValidDriveId(targetParentId)) {
-    const hierarchy = await ensureQrcFolderHierarchy(params.accessToken);
+    const hierarchy = await ensureQrcFolderHierarchy(params.accessToken, {
+      makePublic,
+    });
     const folderKey = node.folderPath.join('/');
     targetParentId = hierarchy.folderIds[folderKey] ?? hierarchy.rootFolderId;
   }
 
-  // Check if this exact QRC node already exists in the target Google Drive folder
   const escapedNodeId = escapeDriveQueryValue(node.id);
   const existingMatches = await queryDriveFiles(
     params.accessToken,
@@ -344,7 +431,6 @@ export async function uploadQrcNodeToDrive(params: {
   let existingFile = existingMatches[0] ?? null;
 
   if (!existingFile) {
-    // Secondary check by exact filename inside the target folder
     const escapedName = escapeDriveQueryValue(node.name);
     const byName = await queryDriveFiles(
       params.accessToken,
@@ -354,20 +440,37 @@ export async function uploadQrcNodeToDrive(params: {
   }
 
   if (existingFile && !params.overwrite) {
+    let isPublic = hasPublicReaderPermission(existingFile.permissions);
+    if (makePublic && !isPublic) {
+      await makeDriveItemPublic(params.accessToken, existingFile.id);
+      isPublic = true;
+    }
+
     const parsedSize = existingFile.size ? Number(existingFile.size) : null;
+    const fileSize =
+      parsedSize !== null && Number.isFinite(parsedSize)
+        ? parsedSize
+        : stored.buffer.length;
+
+    if (makePublic || isPublic) {
+      await upsertPublicDriveFile({
+        nodeId: node.id,
+        driveFileId: existingFile.id,
+        isPublic,
+        size: fileSize,
+        modifiedTime: existingFile.modifiedTime || null,
+      });
+    }
+
     return {
       status: 'skipped',
       file: {
         driveFileId: existingFile.id,
         name: existingFile.name,
-        webViewLink:
-          existingFile.webViewLink ||
-          `https://drive.google.com/file/d/${existingFile.id}/view`,
+        webViewLink: `https://drive.google.com/file/d/${existingFile.id}/view`,
         modifiedTime: existingFile.modifiedTime || null,
-        size:
-          parsedSize !== null && Number.isFinite(parsedSize)
-            ? parsedSize
-            : stored.buffer.length,
+        size: fileSize,
+        isPublic,
       },
     };
   }
@@ -389,7 +492,7 @@ export async function uploadQrcNodeToDrive(params: {
     );
 
     const updated = await driveJsonFetch<RawDriveFile>(
-      `${DRIVE_UPLOAD_BASE}/files/${existingFile.id}?uploadType=multipart&fields=id,name,webViewLink,modifiedTime,size`,
+      `${DRIVE_UPLOAD_BASE}/files/${existingFile.id}?uploadType=multipart&fields=id,name,webViewLink,modifiedTime,size,permissions(id,type,role)`,
       params.accessToken,
       {
         method: 'PATCH',
@@ -400,17 +503,35 @@ export async function uploadQrcNodeToDrive(params: {
       }
     );
 
+    let isPublic = hasPublicReaderPermission(updated.permissions);
+    if (makePublic && !isPublic) {
+      await makeDriveItemPublic(params.accessToken, updated.id);
+      isPublic = true;
+    }
+
     const parsedSize = updated.size ? Number(updated.size) : stored.buffer.length;
+    const fileSize = Number.isFinite(parsedSize) ? parsedSize : stored.buffer.length;
+    const modTime = updated.modifiedTime || new Date().toISOString();
+
+    if (makePublic || isPublic) {
+      await upsertPublicDriveFile({
+        nodeId: node.id,
+        driveFileId: updated.id,
+        isPublic,
+        size: fileSize,
+        modifiedTime: modTime,
+      });
+    }
+
     return {
       status: 'updated',
       file: {
         driveFileId: updated.id,
         name: updated.name,
-        webViewLink:
-          updated.webViewLink ||
-          `https://drive.google.com/file/d/${updated.id}/view`,
-        modifiedTime: updated.modifiedTime || new Date().toISOString(),
-        size: Number.isFinite(parsedSize) ? parsedSize : stored.buffer.length,
+        webViewLink: `https://drive.google.com/file/d/${updated.id}/view`,
+        modifiedTime: modTime,
+        size: fileSize,
+        isPublic,
       },
     };
   }
@@ -426,7 +547,7 @@ export async function uploadQrcNodeToDrive(params: {
   );
 
   const created = await driveJsonFetch<RawDriveFile>(
-    `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,webViewLink,modifiedTime,size`,
+    `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,webViewLink,modifiedTime,size,permissions(id,type,role)`,
     params.accessToken,
     {
       method: 'POST',
@@ -437,17 +558,35 @@ export async function uploadQrcNodeToDrive(params: {
     }
   );
 
+  let isPublic = hasPublicReaderPermission(created.permissions);
+  if (makePublic && !isPublic) {
+    await makeDriveItemPublic(params.accessToken, created.id);
+    isPublic = true;
+  }
+
   const parsedSize = created.size ? Number(created.size) : stored.buffer.length;
+  const fileSize = Number.isFinite(parsedSize) ? parsedSize : stored.buffer.length;
+  const modTime = created.modifiedTime || new Date().toISOString();
+
+  if (makePublic || isPublic) {
+    await upsertPublicDriveFile({
+      nodeId: node.id,
+      driveFileId: created.id,
+      isPublic,
+      size: fileSize,
+      modifiedTime: modTime,
+    });
+  }
+
   return {
     status: 'created',
     file: {
       driveFileId: created.id,
       name: created.name,
-      webViewLink:
-        created.webViewLink ||
-        `https://drive.google.com/file/d/${created.id}/view`,
-      modifiedTime: created.modifiedTime || new Date().toISOString(),
-      size: Number.isFinite(parsedSize) ? parsedSize : stored.buffer.length,
+      webViewLink: `https://drive.google.com/file/d/${created.id}/view`,
+      modifiedTime: modTime,
+      size: fileSize,
+      isPublic,
     },
   };
 }
@@ -468,4 +607,54 @@ export async function trashDriveFile(
       body: JSON.stringify({ trashed: true }),
     }
   );
+
+  await removePublicDriveFileByDriveId(driveFileId);
+}
+
+/**
+ * Fallback fetcher for deployed environments when a QRC file is served from its
+ * public Google Drive mirror (no user sign-in required).
+ */
+export async function fetchPublicDriveFileBuffer(
+  driveFileId: string,
+  expectedType: 'pdf' | 'png'
+): Promise<{ buffer: Buffer; mimeType: string } | null> {
+  if (!isValidDriveId(driveFileId)) return null;
+
+  const downloadUrl = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(
+    driveFileId
+  )}`;
+
+  try {
+    const res = await fetch(downloadUrl, {
+      method: 'GET',
+      redirect: 'follow',
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+
+    const declaredLength = Number(res.headers.get('content-length') || 0);
+    if (
+      Number.isFinite(declaredLength) &&
+      declaredLength > MAX_QRC_UPLOAD_BYTES
+    ) {
+      return null;
+    }
+
+    const arrayBuffer = await res.arrayBuffer();
+    if (
+      arrayBuffer.byteLength === 0 ||
+      arrayBuffer.byteLength > MAX_QRC_UPLOAD_BYTES
+    ) {
+      return null;
+    }
+
+    const buffer = Buffer.from(arrayBuffer);
+    const verifiedMime = detectVerifiedMimeType(buffer, expectedType);
+    if (!verifiedMime) return null;
+
+    return { buffer, mimeType: verifiedMime };
+  } catch {
+    return null;
+  }
 }

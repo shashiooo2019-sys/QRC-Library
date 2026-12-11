@@ -5,6 +5,9 @@ export interface StoredFileMeta {
   uploadedAt: number;
   originalUploadName: string;
   matchKind: 'exact-path' | 'exact-name' | 'normalized' | 'manual';
+  driveFileId?: string;
+  driveWebViewLink?: string;
+  drivePublic?: boolean;
 }
 
 export interface StoredFileRecord extends StoredFileMeta {

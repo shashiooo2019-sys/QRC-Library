@@ -1,19 +1,71 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyBearerToken } from '@/lib/admin-auth';
+import { FILE_BY_ID } from '@/lib/qrc-catalog';
+import { readPublicDriveManifest } from '@/lib/drive-manifest-storage';
 import {
   clearAllFilesFromAppDirectory,
   deleteFileFromAppDirectory,
   listAppStoredFilesMeta,
 } from '@/lib/qrc-server-storage';
+import type { StoredFileMeta } from '@/lib/storage';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
   try {
-    const files = await listAppStoredFilesMeta();
+    const [localFiles, driveManifest] = await Promise.all([
+      listAppStoredFilesMeta(),
+      readPublicDriveManifest(),
+    ]);
+
+    const mergedFiles: Record<string, StoredFileMeta> = { ...localFiles };
+    let publicDriveCount = 0;
+
+    for (const [nodeId, driveEntry] of Object.entries(driveManifest.files)) {
+      const catalogNode = FILE_BY_ID[nodeId];
+      if (!catalogNode) continue;
+      if (driveEntry.isPublic) {
+        publicDriveCount += 1;
+      }
+
+      const existing = mergedFiles[nodeId];
+      if (existing) {
+        mergedFiles[nodeId] = {
+          ...existing,
+          driveFileId: driveEntry.driveFileId,
+          driveWebViewLink: driveEntry.webViewLink,
+          drivePublic: driveEntry.isPublic,
+        };
+      } else if (driveEntry.isPublic) {
+        // Make public Google Drive files available in deployed app even if local file is absent
+        mergedFiles[nodeId] = {
+          id: catalogNode.id,
+          actualBytes: driveEntry.size ?? catalogNode.expectedBytes,
+          mimeType: catalogNode.mimeType,
+          uploadedAt: driveEntry.modifiedTime
+            ? Date.parse(driveEntry.modifiedTime) || driveManifest.updatedAt
+            : driveManifest.updatedAt,
+          originalUploadName: catalogNode.name,
+          matchKind: 'exact-name',
+          driveFileId: driveEntry.driveFileId,
+          driveWebViewLink: driveEntry.webViewLink,
+          drivePublic: true,
+        };
+      }
+    }
+
     return NextResponse.json(
-      { files, storagePath: 'public/qrc-files' },
+      {
+        files: mergedFiles,
+        storagePath: 'public/qrc-files',
+        driveManifest: {
+          rootFolderUrl: driveManifest.rootFolderUrl,
+          rootIsPublic: driveManifest.rootIsPublic,
+          publicCount: publicDriveCount,
+          updatedAt: driveManifest.updatedAt,
+        },
+      },
       { headers: { 'Cache-Control': 'no-store' } }
     );
   } catch {

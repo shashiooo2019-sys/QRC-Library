@@ -5,6 +5,7 @@ import {
   AlertCircle,
   ChevronLeft,
   ChevronRight,
+  Cloud,
   Download,
   ExternalLink,
   FileText,
@@ -674,6 +675,19 @@ function DocumentViewerInner({
                   <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
                   <span className="hidden md:inline">Replace</span>
                 </button>
+              )}
+
+              {storedMeta?.driveWebViewLink && (
+                <a
+                  href={storedMeta.driveWebViewLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Open public Google Drive copy"
+                  className="min-h-[40px] px-2.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-100 inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">Drive</span>
+                </a>
               )}
 
               <a
