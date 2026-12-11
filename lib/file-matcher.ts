@@ -74,33 +74,21 @@ function suggestClosestNode(filename: string): string | null {
   return bestId;
 }
 
-function stripLeadingQrcPath(rawPath: string): string {
-  const normalizedSlashes = rawPath.replace(/\\/g, '/').replace(/^\/+/, '');
-  const parts = normalizedSlashes.split('/').filter(Boolean);
-  const qrcIndex = parts.findIndex((segment) => segment.toLowerCase() === 'qrc');
-  if (qrcIndex >= 0) {
-    return parts.slice(qrcIndex + 1).join('/');
-  }
-  return parts.join('/');
-}
-
 /**
- * Matches uploaded files against the 53-node QRC catalog.
+ * Matches uploaded files against the 53-file flat QRC catalog,
+ * completely ignoring any incoming folder structure.
  * Priority:
- * 1. Exact relative path beneath QRC/ (when a folder is dropped/selected)
- * 2. Exact filename (preserving double spaces, parentheses, .pdf.pdf)
- * 3. Normalized filename fallback (if allowNormalized is enabled)
+ * 1. Exact filename (preserving double spaces, parentheses, .pdf.pdf)
+ * 2. Normalized filename fallback (if allowNormalized is enabled)
  */
 export function matchUploadedFiles(
   incoming: IncomingUploadFile[],
   options: { allowNormalized: boolean }
 ): BatchMatchResult {
-  const byExactId = new Map<string, QrcFileNode>();
   const byExactName = new Map<string, QrcFileNode>();
   const byNormalizedName = new Map<string, QrcFileNode[]>();
 
   for (const node of ALL_QRC_FILES) {
-    byExactId.set(node.id, node);
     byExactName.set(node.name, node);
 
     const norm = normalizeFilename(node.name);
@@ -115,43 +103,25 @@ export function matchUploadedFiles(
   for (let i = 0; i < incoming.length; i++) {
     const item = incoming[i];
     const file = item.file;
-    const rawRel = item.relativePath || (file as File & { webkitRelativePath?: string }).webkitRelativePath || '';
 
-    // 1. Exact path match beneath QRC/
-    if (rawRel) {
-      const stripped = stripLeadingQrcPath(rawRel);
-      const exactPathNode = byExactId.get(stripped);
-      if (exactPathNode) {
-        matched.push({
-          file,
-          relativePath: rawRel,
-          targetNode: exactPathNode,
-          matchKind: 'exact-path',
-        });
-        continue;
-      }
-    }
-
-    // 2. Exact filename match
+    // 1. Exact filename match (folder path ignored)
     const exactNameNode = byExactName.get(file.name);
     if (exactNameNode) {
       matched.push({
         file,
-        relativePath: rawRel || undefined,
         targetNode: exactNameNode,
         matchKind: 'exact-name',
       });
       continue;
     }
 
-    // 3. Normalized/trimmed fallback match
+    // 2. Normalized/trimmed fallback match
     if (options.allowNormalized) {
       const normKey = normalizeFilename(file.name);
       const candidates = byNormalizedName.get(normKey);
       if (candidates && candidates.length === 1) {
         matched.push({
           file,
-          relativePath: rawRel || undefined,
           targetNode: candidates[0],
           matchKind: 'normalized',
         });
@@ -162,7 +132,6 @@ export function matchUploadedFiles(
     unmatched.push({
       id: `${Date.now()}-${i}-${file.name}`,
       file,
-      relativePath: rawRel || undefined,
       suggestedNodeId: suggestClosestNode(file.name),
     });
   }

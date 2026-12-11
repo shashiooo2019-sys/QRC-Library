@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { FILE_BY_ID } from '@/lib/qrc-catalog';
+import { resolveCatalogFileById } from '@/lib/qrc-catalog';
 import { readPublicDriveManifest } from '@/lib/drive-manifest-storage';
 import { fetchPublicDriveFileBuffer } from '@/lib/google-drive-server';
 import { readFileFromAppDirectory } from '@/lib/qrc-server-storage';
@@ -29,7 +29,7 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const catalogNode = FILE_BY_ID[nodeId];
+  const catalogNode = resolveCatalogFileById(nodeId);
   if (!catalogNode) {
     return NextResponse.json(
       { error: 'Unknown QRC file ID.' },
@@ -37,7 +37,7 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const found = await readFileFromAppDirectory(nodeId);
+  const found = await readFileFromAppDirectory(catalogNode.id);
   if (found) {
     return new NextResponse(new Uint8Array(found.buffer), {
       status: 200,
@@ -53,7 +53,7 @@ export async function GET(req: NextRequest) {
 
   // Fallback: fetch from the app's published public Google Drive mirror
   const manifest = await readPublicDriveManifest();
-  const driveEntry = manifest.files[nodeId];
+  const driveEntry = manifest.files[catalogNode.id];
   if (driveEntry?.isPublic && driveEntry.driveFileId) {
     const remote = await fetchPublicDriveFileBuffer(
       driveEntry.driveFileId,

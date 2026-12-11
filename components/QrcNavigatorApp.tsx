@@ -4,33 +4,28 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   AlertCircle,
-  ArrowLeft,
   CheckCircle2,
-  ChevronRight,
   Clock,
   Cloud,
-  Folder,
-  FolderOpen,
-  FolderTree,
+  FileText,
   Lock,
   LogOut,
   Search,
   ShieldCheck,
   Star,
+  Tag,
   Upload,
   X,
 } from 'lucide-react';
 import {
   ALL_QRC_FILES,
-  ALL_QRC_FOLDERS,
+  ALL_QRC_TAGS,
   FILE_BY_ID,
-  FOLDER_BY_ID,
-  getFolderFilesRecursive,
-  QRC_ROOT,
+  QRC_TAG_COUNTS,
   QUICK_SEARCH_TERMS,
+  resolveCatalogFileById,
   TOTAL_QRC_FILE_COUNT,
   type QrcFileNode,
-  type QrcFolderNode,
 } from '@/lib/qrc-catalog';
 import {
   matchUploadedFiles,
@@ -50,7 +45,6 @@ import {
   type StoredFileRecord,
 } from '@/lib/storage';
 import { FileListRow } from './FileListRow';
-import { FolderTreeSidebar } from './FolderTreeSidebar';
 import {
   UploadPanel,
   type FailedUploadItem,
@@ -140,9 +134,11 @@ function formatRelativeTime(timestamp: number): string {
 
 export function QrcNavigatorApp() {
   const [activeTab, setActiveTab] = useState<NavTab>('browse');
-  const [currentFolderId, setCurrentFolderId] = useState<string>('');
+  const [browseTypeFilter, setBrowseTypeFilter] = useState<
+    'all' | 'pdf' | 'png'
+  >('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [showMobileTree, setShowMobileTree] = useState<boolean>(false);
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
 
   // Local storage & IndexedDB hydrated state
   const [hydrated, setHydrated] = useState(false);
@@ -154,10 +150,6 @@ export function QrcNavigatorApp() {
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
   const [recentEntries, setRecentEntries] = useState<RecentFileEntry[]>([]);
   const [notes, setNotes] = useState<Record<string, string>>({});
-  const [expandedFolderIds, setExpandedFolderIds] = useState<string[]>([
-    '',
-    'Lost and Found',
-  ]);
   const [allowNormalizedMatch, setAllowNormalizedMatch] = useState<boolean>(true);
 
   // Active document viewer
@@ -258,10 +250,35 @@ export function QrcNavigatorApp() {
     const applyHydratedState = (metaMap: Record<string, StoredFileMeta>) => {
       if (!active) return;
       const ui = loadUiState();
-      setPinnedIds(ui.pinnedIds);
-      setRecentEntries(ui.recentEntries);
-      setNotes(ui.notes);
-      setExpandedFolderIds(ui.expandedFolderIds);
+
+      // Normalize any legacy nested IDs ("Folder/file.pdf") -> flat IDs ("file.pdf")
+      const normalizedPinned = Array.from(
+        new Set(
+          ui.pinnedIds
+            .map((id) => resolveCatalogFileById(id)?.id)
+            .filter((id): id is string => Boolean(id))
+        )
+      );
+      const seenRecent = new Set<string>();
+      const normalizedRecent: RecentFileEntry[] = [];
+      for (const entry of ui.recentEntries) {
+        const resolved = resolveCatalogFileById(entry.id);
+        if (resolved && !seenRecent.has(resolved.id)) {
+          seenRecent.add(resolved.id);
+          normalizedRecent.push({ id: resolved.id, openedAt: entry.openedAt });
+        }
+      }
+      const normalizedNotes: Record<string, string> = {};
+      for (const [key, val] of Object.entries(ui.notes)) {
+        const resolved = resolveCatalogFileById(key);
+        if (resolved && val.trim()) {
+          normalizedNotes[resolved.id] = val;
+        }
+      }
+
+      setPinnedIds(normalizedPinned);
+      setRecentEntries(normalizedRecent);
+      setNotes(normalizedNotes);
       setAllowNormalizedMatch(ui.allowNormalizedMatch);
       setStoredMetaMap(metaMap);
       setHydrated(true);
@@ -326,23 +343,12 @@ export function QrcNavigatorApp() {
       pinnedIds,
       recentEntries,
       notes,
-      expandedFolderIds,
+      expandedFolderIds: [''],
       allowNormalizedMatch,
     });
-  }, [
-    hydrated,
-    pinnedIds,
-    recentEntries,
-    notes,
-    expandedFolderIds,
-    allowNormalizedMatch,
-  ]);
+  }, [hydrated, pinnedIds, recentEntries, notes, allowNormalizedMatch]);
 
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
-  const expandedSet = useMemo(
-    () => new Set(expandedFolderIds),
-    [expandedFolderIds]
-  );
 
   const uploadedCount = useMemo(
     () => Object.keys(storedMetaMap).length,
@@ -352,54 +358,19 @@ export function QrcNavigatorApp() {
     (uploadedCount / TOTAL_QRC_FILE_COUNT) * 100
   );
 
-  const currentFolder: QrcFolderNode =
-    FOLDER_BY_ID[currentFolderId] ?? QRC_ROOT;
+  const pdfCount = useMemo(
+    () => ALL_QRC_FILES.filter((f) => f.fileType === 'pdf').length,
+    []
+  );
+  const pngCount = useMemo(
+    () => ALL_QRC_FILES.filter((f) => f.fileType === 'png').length,
+    []
+  );
 
-  const breadcrumbs = useMemo(() => {
-    const crumbs: { id: string; label: string }[] = [{ id: '', label: 'QRC' }];
-    let acc = '';
-    for (const seg of currentFolder.pathSegments) {
-      acc = acc ? `${acc}/${seg}` : seg;
-      crumbs.push({ id: acc, label: seg });
-    }
-    return crumbs;
-  }, [currentFolder]);
-
-  const navigateToFolder = useCallback((folderId: string) => {
-    setCurrentFolderId(folderId);
-    setActiveTab('browse');
-    setSearchQuery('');
-    setShowMobileTree(false);
-
-    // Ensure ancestor folders are expanded in tree
-    const folder = FOLDER_BY_ID[folderId];
-    if (folder) {
-      setExpandedFolderIds((prev) => {
-        const next = new Set(prev);
-        next.add('');
-        let acc = '';
-        for (const seg of folder.pathSegments) {
-          acc = acc ? `${acc}/${seg}` : seg;
-          next.add(acc);
-        }
-        return Array.from(next);
-      });
-    }
-  }, []);
-
-  const navigateUpOneLevel = useCallback(() => {
-    if (!currentFolderId) return;
-    const parentId = currentFolder.parentPath.join('/');
-    setCurrentFolderId(parentId);
-  }, [currentFolderId, currentFolder.parentPath]);
-
-  const toggleExpandFolder = useCallback((folderId: string) => {
-    setExpandedFolderIds((prev) =>
-      prev.includes(folderId)
-        ? prev.filter((id) => id !== folderId)
-        : [...prev, folderId]
-    );
-  }, []);
+  const visibleBrowseFiles = useMemo(() => {
+    if (browseTypeFilter === 'all') return ALL_QRC_FILES;
+    return ALL_QRC_FILES.filter((f) => f.fileType === browseTypeFilter);
+  }, [browseTypeFilter]);
 
   const handleOpenFile = useCallback((file: QrcFileNode) => {
     setActiveFileId(file.id);
@@ -1054,34 +1025,35 @@ export function QrcNavigatorApp() {
     }
   }, [isAdmin, adminSession, showToast]);
 
-  // Global Instant Search Results (across folder names, exact filenames, normalized filenames, and notes)
+  // Global Instant Search & Tag Filter Results (across filenames, tags, and notes)
   const searchResults = useMemo(() => {
     const trimmed = searchQuery.trim();
-    if (!trimmed) return null;
+    if (!trimmed && !selectedTag) return null;
 
     const lower = trimmed.toLowerCase();
     const normQuery = normalizeFilename(trimmed);
 
-    const matchedFolders = ALL_QRC_FOLDERS.filter((folder) => {
-      if (!folder.id) return false;
-      return (
-        folder.name.toLowerCase().includes(lower) ||
-        folder.pathSegments.join(' ').toLowerCase().includes(lower)
-      );
-    });
-
     const matchedFiles = ALL_QRC_FILES.filter((file) => {
+      if (selectedTag && !file.tags.includes(selectedTag)) {
+        return false;
+      }
+      if (!trimmed) return true;
       const noteText = (notes[file.id] ?? '').toLowerCase();
+      const matchesTag = file.tags.some(
+        (tag) =>
+          tag.toLowerCase().includes(lower) ||
+          normalizeFilename(tag).includes(normQuery)
+      );
       return (
         file.name.toLowerCase().includes(lower) ||
         normalizeFilename(file.name).includes(normQuery) ||
-        file.folderDisplayPath.toLowerCase().includes(lower) ||
+        matchesTag ||
         noteText.includes(lower)
       );
     });
 
-    return { folders: matchedFolders, files: matchedFiles };
-  }, [searchQuery, notes]);
+    return { files: matchedFiles };
+  }, [searchQuery, selectedTag, notes]);
 
   const pinnedFiles = useMemo(
     () =>
@@ -1118,8 +1090,8 @@ export function QrcNavigatorApp() {
               type="button"
               onClick={() => {
                 setActiveTab('browse');
-                setCurrentFolderId('');
                 setSearchQuery('');
+                setSelectedTag(null);
               }}
               className="text-base sm:text-lg font-bold tracking-tight text-[#0B1E3D] whitespace-nowrap shrink-0 text-left"
             >
@@ -1247,8 +1219,8 @@ export function QrcNavigatorApp() {
                     type="search"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search QRCs or folders (e.g., WCLB, Outage, IDB, BDO, ICAO)..."
-                    aria-label="Search QRCs and folders"
+                    placeholder="Search all 53 QRC files by name, tag, or note (e.g., ACA, WorldTracer, WCLB, IDB)..."
+                    aria-label="Search QRC files"
                     className="w-full min-h-[48px] pl-10 pr-10 rounded-xl border border-slate-200 bg-white text-[15px] text-slate-900 placeholder:text-slate-400 shadow-xs focus:border-[#0B1E3D]"
                   />
                   {searchQuery && (
@@ -1311,11 +1283,51 @@ export function QrcNavigatorApp() {
                 )}
               </div>
 
-              {/* Quick Lookup Filter Buttons */}
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {/* Quick Lookup Filter Buttons (All File-Structure Tags + Quick Keywords) */}
+              <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap sm:overflow-visible no-scrollbar pb-0.5">
                 <span className="text-xs text-slate-500 mr-1 whitespace-nowrap shrink-0">
                   Quick lookup:
                 </span>
+                {ALL_QRC_TAGS.map((tag) => {
+                  const isActiveTag = selectedTag === tag;
+                  const count = QRC_TAG_COUNTS[tag] ?? 0;
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      aria-pressed={isActiveTag}
+                      onClick={() =>
+                        setSelectedTag((prev) => (prev === tag ? null : tag))
+                      }
+                      className={`min-h-[34px] px-2.5 rounded-lg text-xs font-medium transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                        isActiveTag
+                          ? 'bg-[#0B1E3D] text-white'
+                          : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Tag
+                        className={`w-3 h-3 shrink-0 ${
+                          isActiveTag ? 'text-white/80' : 'text-slate-400'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>{tag}</span>
+                      <span
+                        className={`font-mono text-[11px] tabular-nums ${
+                          isActiveTag ? 'text-white/75' : 'text-slate-400'
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+
+                <span
+                  aria-hidden="true"
+                  className="h-4 w-px bg-slate-200 mx-1 shrink-0"
+                />
+
                 {QUICK_SEARCH_TERMS.map((term) => {
                   const isActiveTerm =
                     searchQuery.trim().toLowerCase() === term.toLowerCase();
@@ -1323,13 +1335,14 @@ export function QrcNavigatorApp() {
                     <button
                       key={term}
                       type="button"
+                      aria-pressed={isActiveTerm}
                       onClick={() =>
                         setSearchQuery(isActiveTerm ? '' : term)
                       }
-                      className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      className={`min-h-[34px] px-2.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                         isActiveTerm
                           ? 'bg-[#0B1E3D] text-white'
-                          : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                          : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
                       }`}
                     >
                       {term}
@@ -1340,349 +1353,171 @@ export function QrcNavigatorApp() {
             </section>
           )}
 
-          {/* Global Instant Search Overlay Results */}
+          {/* Global Instant Search & Tag Filter Overlay Results */}
           {activeTab !== 'upload' && activeTab !== 'drive' && searchResults ? (
             <div className="space-y-5">
-              <div className="flex items-center justify-between">
-                <h1 className="text-base font-semibold text-slate-900">
-                  Search Results for &ldquo;{searchQuery.trim()}&rdquo;
-                </h1>
-                <span className="text-xs font-mono text-slate-500 tabular-nums">
-                  {searchResults.folders.length} folders ·{' '}
-                  {searchResults.files.length} files
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <h1 className="text-base font-semibold text-slate-900">
+                    {selectedTag && searchQuery.trim()
+                      ? `Results for "${searchQuery.trim()}" in ${selectedTag}`
+                      : selectedTag
+                      ? `Tag: ${selectedTag}`
+                      : `Search Results for "${searchQuery.trim()}"`}
+                  </h1>
+                  <span className="text-xs font-mono text-slate-500 tabular-nums">
+                    ({searchResults.files.length}{' '}
+                    {searchResults.files.length === 1 ? 'file' : 'files'})
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSelectedTag(null);
+                  }}
+                  className="min-h-[36px] px-3 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-100 inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Clear Filter</span>
+                </button>
               </div>
 
-              {searchResults.folders.length === 0 &&
-              searchResults.files.length === 0 ? (
+              {searchResults.files.length === 0 ? (
                 <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center">
                   <p className="text-sm font-medium text-slate-900">
-                    No folders or QRCs matched &ldquo;{searchQuery.trim()}&rdquo;
+                    No QRC files matched your current filter
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
-                    Try searching by acronym such as WCLB, IDB, VDB, BDO, ACA,
-                    or Outage.
+                    Try clearing the active tag or searching by acronym such as
+                    WCLB, IDB, VDB, BDO, ACA, or Outage.
                   </p>
                   <button
                     type="button"
-                    onClick={() => setSearchQuery('')}
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSelectedTag(null);
+                    }}
                     className="mt-4 min-h-[44px] px-4 rounded-xl bg-slate-100 text-slate-800 text-sm font-medium hover:bg-slate-200"
                   >
-                    Clear Search
+                    Clear Filter
                   </button>
                 </div>
               ) : (
-                <>
-                  {searchResults.folders.length > 0 && (
-                    <section className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden">
-                      <div className="px-4 py-2.5 bg-slate-50/80 border-b border-slate-200/80 text-xs font-medium text-slate-500">
-                        Matching Folders ({searchResults.folders.length})
-                      </div>
-                      <div className="divide-y divide-slate-200/80">
-                        {searchResults.folders.map((folder) => {
-                          const recursiveFiles = getFolderFilesRecursive(folder);
-                          const up = recursiveFiles.filter((f) =>
-                            Boolean(storedMetaMap[f.id])
-                          ).length;
-                          return (
-                            <button
-                              key={folder.id}
-                              type="button"
-                              onClick={() => navigateToFolder(folder.id)}
-                              className="w-full min-h-[60px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 active:bg-slate-100/80 transition-colors"
-                            >
-                              <div className="flex items-center gap-3.5 min-w-0">
-                                <div className="w-10 h-10 rounded-xl bg-[#0B1E3D]/10 text-[#0B1E3D] flex items-center justify-center shrink-0">
-                                  <Folder className="w-5 h-5" aria-hidden="true" />
-                                </div>
-                                <div className="min-w-0">
-                                  <div className="text-[15px] font-semibold text-slate-900 truncate">
-                                    {folder.name}
-                                  </div>
-                                  <div className="text-xs text-slate-500 mt-0.5 flex items-center gap-2">
-                                    <span className="truncate">
-                                      QRC / {folder.pathSegments.join(' / ')}
-                                    </span>
-                                    <span aria-hidden="true">·</span>
-                                    <span className="font-mono tabular-nums shrink-0">
-                                      {up}/{recursiveFiles.length} uploaded
-                                    </span>
-                                  </div>
-                                </div>
-                              </div>
-                              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </section>
-                  )}
-
-                  {searchResults.files.length > 0 && (
-                    <section className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden">
-                      <div className="px-4 py-2.5 bg-slate-50/80 border-b border-slate-200/80 text-xs font-medium text-slate-500">
-                        Matching Files ({searchResults.files.length})
-                      </div>
-                      <div>
-                        {searchResults.files.map((file) => (
-                          <FileListRow
-                            key={file.id}
-                            file={file}
-                            storedMeta={storedMetaMap[file.id]}
-                            isPinned={pinnedSet.has(file.id)}
-                            hasNote={Boolean(notes[file.id]?.trim())}
-                            isAdmin={isAdmin}
-                            showFolderPath
-                            onOpen={handleOpenFile}
-                            onTogglePin={handleTogglePin}
-                            onQuickUpload={(node, f) =>
-                              void handleUploadSingleForNode(node, f)
-                            }
-                          />
-                        ))}
-                      </div>
-                    </section>
-                  )}
-                </>
+                <section className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden">
+                  <div className="px-4 py-2.5 bg-slate-50/80 border-b border-slate-200/80 text-xs font-medium text-slate-500">
+                    Matching Files ({searchResults.files.length})
+                  </div>
+                  <div>
+                    {searchResults.files.map((file) => (
+                      <FileListRow
+                        key={file.id}
+                        file={file}
+                        storedMeta={storedMetaMap[file.id]}
+                        isPinned={pinnedSet.has(file.id)}
+                        hasNote={Boolean(notes[file.id]?.trim())}
+                        isAdmin={isAdmin}
+                        activeTag={selectedTag}
+                        onOpen={handleOpenFile}
+                        onTogglePin={handleTogglePin}
+                        onQuickUpload={(node, f) =>
+                          void handleUploadSingleForNode(node, f)
+                        }
+                      />
+                    ))}
+                  </div>
+                </section>
               )}
             </div>
           ) : (
             <AnimatePresence mode="wait">
-              {/* BROWSE VIEW */}
+              {/* BROWSE VIEW (Single Flat Folder — QRC Library) */}
               {activeTab === 'browse' && (
-                <motion.div
+                <motion.main
                   key="tab-browse"
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -4 }}
                   transition={{ duration: 0.16 }}
-                  className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start"
+                  className="space-y-4 min-w-0"
                 >
-                  {/* Desktop Collapsible Folder Tree Sidebar */}
-                  <aside className="hidden lg:block lg:col-span-4 xl:col-span-3 sticky top-20 bg-white rounded-2xl border border-slate-200/90 p-3">
-                    <div className="px-2.5 pt-1 pb-2.5 mb-1 border-b border-slate-100 flex items-center justify-between">
-                      <span className="text-xs font-semibold text-slate-500">
-                        Folder Hierarchy
-                      </span>
-                      <span className="font-mono text-xs text-slate-400 tabular-nums">
-                        {uploadedCount}/{TOTAL_QRC_FILE_COUNT}
-                      </span>
+                  <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 px-1">
+                    <div>
+                      <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+                        QRC Library
+                      </h1>
+                      <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+                        All {TOTAL_QRC_FILE_COUNT} quick-reference files in one
+                        single folder, sorted A–Z.
+                      </p>
                     </div>
-                    <FolderTreeSidebar
-                      currentFolderId={currentFolderId}
-                      expandedFolderIds={expandedSet}
-                      storedMetaMap={storedMetaMap}
-                      onSelectFolder={navigateToFolder}
-                      onToggleExpand={toggleExpandFolder}
-                    />
-                  </aside>
 
-                  {/* Main Folder & File Browser */}
-                  <main className="lg:col-span-8 xl:col-span-9 space-y-4 min-w-0">
-                    {/* Breadcrumb & Up One Level Bar */}
-                    <div className="bg-white rounded-2xl border border-slate-200/90 px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto no-scrollbar">
-                        {currentFolderId && (
-                          <button
-                            type="button"
-                            onClick={navigateUpOneLevel}
-                            aria-label="Go up one folder level"
-                            className="min-h-[44px] px-3 mr-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-colors"
-                          >
-                            <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
-                            <span>Back</span>
-                          </button>
-                        )}
-
-                        <nav
-                          aria-label="Folder breadcrumb"
-                          className="flex items-center gap-1 text-sm min-w-0"
-                        >
-                          {breadcrumbs.map((crumb, idx) => {
-                            const isLast = idx === breadcrumbs.length - 1;
-                            return (
-                              <React.Fragment key={crumb.id || 'root'}>
-                                {idx > 0 && (
-                                  <ChevronRight
-                                    className="w-4 h-4 text-slate-300 shrink-0"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => navigateToFolder(crumb.id)}
-                                  className={`min-h-[44px] px-2 rounded-lg whitespace-nowrap transition-colors ${
-                                    isLast
-                                      ? 'font-semibold text-[#0B1E3D]'
-                                      : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
-                                  }`}
-                                >
-                                  {crumb.label}
-                                </button>
-                              </React.Fragment>
-                            );
-                          })}
-                        </nav>
-                      </div>
-
-                      {/* Mobile collapsible tree toggle */}
+                    <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl self-start sm:self-auto">
                       <button
                         type="button"
-                        onClick={() => setShowMobileTree((prev) => !prev)}
-                        aria-expanded={showMobileTree}
-                        className="lg:hidden min-h-[44px] px-3 rounded-xl border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+                        onClick={() => setBrowseTypeFilter('all')}
+                        className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                          browseTypeFilter === 'all'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
                       >
-                        <FolderTree className="w-4 h-4" aria-hidden="true" />
-                        <span>{showMobileTree ? 'Hide Tree' : 'Tree'}</span>
+                        All ({TOTAL_QRC_FILE_COUNT})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBrowseTypeFilter('pdf')}
+                        className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                          browseTypeFilter === 'pdf'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        PDF ({pdfCount})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBrowseTypeFilter('png')}
+                        className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                          browseTypeFilter === 'png'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Image ({pngCount})
                       </button>
                     </div>
+                  </div>
 
-                    {/* Optional Mobile Collapsible Folder Tree */}
-                    {showMobileTree && (
-                      <div className="lg:hidden bg-white rounded-2xl border border-slate-200/90 p-3">
-                        <FolderTreeSidebar
-                          currentFolderId={currentFolderId}
-                          expandedFolderIds={expandedSet}
-                          storedMetaMap={storedMetaMap}
-                          onSelectFolder={navigateToFolder}
-                          onToggleExpand={toggleExpandFolder}
-                        />
-                      </div>
-                    )}
-
-                    {/* Current Folder Heading & Summary */}
-                    <div className="flex items-baseline justify-between gap-3 px-1">
-                      <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
-                        {currentFolder.id ? currentFolder.name : 'QRC Library'}
-                      </h1>
-                      <span className="text-xs font-mono text-slate-500 tabular-nums shrink-0">
-                        {(() => {
-                          const allInFolder =
-                            getFolderFilesRecursive(currentFolder);
-                          const upInFolder = allInFolder.filter((f) =>
-                            Boolean(storedMetaMap[f.id])
-                          ).length;
-                          return `${upInFolder} / ${allInFolder.length} uploaded`;
-                        })()}
+                  <section className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden">
+                    <div className="px-4 py-2.5 bg-slate-50/80 border-b border-slate-200/80 flex items-center justify-between text-xs font-medium text-slate-500">
+                      <span>
+                        Files ({visibleBrowseFiles.length})
+                      </span>
+                      <span className="font-mono tabular-nums">
+                        {uploadedCount} / {TOTAL_QRC_FILE_COUNT} available
                       </span>
                     </div>
-
-                    {/* Subfolders Section */}
-                    {currentFolder.folders.length > 0 && (
-                      <section className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden">
-                        <div className="px-4 py-2.5 bg-slate-50/80 border-b border-slate-200/80 text-xs font-medium text-slate-500">
-                          Folders ({currentFolder.folders.length})
-                        </div>
-                        <div className="divide-y divide-slate-200/80">
-                          {currentFolder.folders.map((sub) => {
-                            const subFiles = getFolderFilesRecursive(sub);
-                            const subUploaded = subFiles.filter((f) =>
-                              Boolean(storedMetaMap[f.id])
-                            ).length;
-                            const isComplete =
-                              subUploaded === subFiles.length &&
-                              subFiles.length > 0;
-
-                            return (
-                              <button
-                                key={sub.id}
-                                type="button"
-                                onClick={() => navigateToFolder(sub.id)}
-                                className="w-full min-h-[62px] px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/90 active:bg-slate-100/80 transition-colors"
-                              >
-                                <div className="flex items-center gap-3.5 min-w-0">
-                                  <div className="w-10 h-10 rounded-xl bg-[#0B1E3D]/[0.07] text-[#0B1E3D] flex items-center justify-center shrink-0">
-                                    <FolderOpen
-                                      className="w-5 h-5"
-                                      aria-hidden="true"
-                                    />
-                                  </div>
-                                  <div className="min-w-0">
-                                    <div className="text-[15px] font-semibold text-slate-900 truncate">
-                                      {sub.name}
-                                    </div>
-                                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
-                                      {sub.folders.length > 0 && (
-                                        <>
-                                          <span>
-                                            {sub.folders.length}{' '}
-                                            {sub.folders.length === 1
-                                              ? 'subfolder'
-                                              : 'subfolders'}
-                                          </span>
-                                          <span
-                                            aria-hidden="true"
-                                            className="text-slate-300"
-                                          >
-                                            ·
-                                          </span>
-                                        </>
-                                      )}
-                                      <span className="font-mono tabular-nums">
-                                        {subFiles.length}{' '}
-                                        {subFiles.length === 1
-                                          ? 'file'
-                                          : 'files'}
-                                      </span>
-                                      <span
-                                        aria-hidden="true"
-                                        className="text-slate-300"
-                                      >
-                                        ·
-                                      </span>
-                                      <span
-                                        className={`font-mono tabular-nums ${
-                                          isComplete
-                                            ? 'text-emerald-700 font-medium'
-                                            : 'text-slate-500'
-                                        }`}
-                                      >
-                                        {subUploaded}/{subFiles.length} uploaded
-                                      </span>
-                                    </div>
-                                  </div>
-                                </div>
-
-                                <ChevronRight
-                                  className="w-4 h-4 text-slate-400 shrink-0"
-                                  aria-hidden="true"
-                                />
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </section>
-                    )}
-
-                    {/* Files Section */}
-                    {currentFolder.files.length > 0 && (
-                      <section className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden">
-                        <div className="px-4 py-2.5 bg-slate-50/80 border-b border-slate-200/80 text-xs font-medium text-slate-500">
-                          {currentFolder.id
-                            ? `Files (${currentFolder.files.length})`
-                            : `Root Files (${currentFolder.files.length})`}
-                        </div>
-                        <div>
-                          {currentFolder.files.map((file) => (
-                            <FileListRow
-                              key={file.id}
-                              file={file}
-                              storedMeta={storedMetaMap[file.id]}
-                              isPinned={pinnedSet.has(file.id)}
-                              hasNote={Boolean(notes[file.id]?.trim())}
-                              isAdmin={isAdmin}
-                              onOpen={handleOpenFile}
-                              onTogglePin={handleTogglePin}
-                              onQuickUpload={(node, f) =>
-                                void handleUploadSingleForNode(node, f)
-                              }
-                            />
-                          ))}
-                        </div>
-                      </section>
-                    )}
-                  </main>
-                </motion.div>
+                    <div>
+                      {visibleBrowseFiles.map((file) => (
+                        <FileListRow
+                          key={file.id}
+                          file={file}
+                          storedMeta={storedMetaMap[file.id]}
+                          isPinned={pinnedSet.has(file.id)}
+                          hasNote={Boolean(notes[file.id]?.trim())}
+                          isAdmin={isAdmin}
+                          onOpen={handleOpenFile}
+                          onTogglePin={handleTogglePin}
+                          onQuickUpload={(node, f) =>
+                            void handleUploadSingleForNode(node, f)
+                          }
+                        />
+                      ))}
+                    </div>
+                  </section>
+                </motion.main>
               )}
 
               {/* RECENT VIEW */}
@@ -1734,7 +1569,7 @@ export function QrcNavigatorApp() {
                         onClick={() => setActiveTab('browse')}
                         className="mt-5 min-h-[44px] px-5 rounded-xl bg-[#0B1E3D] text-white text-sm font-medium hover:bg-[#142D57]"
                       >
-                        Browse QRC Folders
+                        Browse QRC Library
                       </button>
                     </div>
                   ) : (
@@ -1747,7 +1582,6 @@ export function QrcNavigatorApp() {
                             isPinned={pinnedSet.has(file.id)}
                             hasNote={Boolean(notes[file.id]?.trim())}
                             isAdmin={isAdmin}
-                            showFolderPath
                             onOpen={handleOpenFile}
                             onTogglePin={handleTogglePin}
                             onQuickUpload={(node, f) =>
@@ -1802,7 +1636,7 @@ export function QrcNavigatorApp() {
                         onClick={() => setActiveTab('browse')}
                         className="mt-5 min-h-[44px] px-5 rounded-xl bg-[#0B1E3D] text-white text-sm font-medium hover:bg-[#142D57]"
                       >
-                        Browse QRC Folders
+                        Browse QRC Library
                       </button>
                     </div>
                   ) : (
@@ -1815,7 +1649,6 @@ export function QrcNavigatorApp() {
                           isPinned
                           hasNote={Boolean(notes[file.id]?.trim())}
                           isAdmin={isAdmin}
-                          showFolderPath
                           onOpen={handleOpenFile}
                           onTogglePin={handleTogglePin}
                           onQuickUpload={(node, f) =>
@@ -1893,14 +1726,14 @@ export function QrcNavigatorApp() {
           <div className={`grid h-14 ${isAdmin ? 'grid-cols-5' : 'grid-cols-4'}`}>
             {(isAdmin
               ? ([
-                  { id: 'browse', label: 'Browse', Icon: Folder },
+                  { id: 'browse', label: 'Files', Icon: FileText },
                   { id: 'recent', label: 'Recent', Icon: Clock },
                   { id: 'pinned', label: 'Pinned', Icon: Star },
                   { id: 'drive', label: 'Drive', Icon: Cloud },
                   { id: 'upload', label: 'Upload', Icon: Upload },
                 ] as const)
               : ([
-                  { id: 'browse', label: 'Browse', Icon: Folder },
+                  { id: 'browse', label: 'Files', Icon: FileText },
                   { id: 'recent', label: 'Recent', Icon: Clock },
                   { id: 'pinned', label: 'Pinned', Icon: Star },
                   { id: 'drive', label: 'Drive', Icon: Cloud },

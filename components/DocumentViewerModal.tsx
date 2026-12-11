@@ -17,6 +17,7 @@ import {
   RotateCw,
   Star,
   StickyNote,
+  Tag,
   Trash2,
   Upload,
   X,
@@ -482,14 +483,25 @@ function DocumentViewerInner({
               <h2 className="text-sm sm:text-base font-semibold text-slate-900 whitespace-pre-wrap break-words line-clamp-2 sm:line-clamp-1">
                 {file.name}
               </h2>
-              <div className="text-xs text-slate-500 flex items-center gap-1.5 truncate">
-                <span className="truncate">{file.folderDisplayPath}</span>
+              <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                <span className="font-mono uppercase shrink-0">
+                  {file.fileType}
+                </span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums shrink-0">
                   {formatBytes(
                     storedMeta ? storedMeta.actualBytes : file.expectedBytes
                   )}
                 </span>
+                {file.tags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-100 border border-slate-200/80 text-[11px] font-medium text-slate-700"
+                  >
+                    <Tag className="w-2.5 h-2.5 shrink-0 opacity-70" aria-hidden="true" />
+                    <span>{tag}</span>
+                  </span>
+                ))}
               </div>
             </div>
           </div>
@@ -775,11 +787,19 @@ function DocumentViewerInner({
                       </dd>
                     </div>
                     <div className="flex flex-col sm:flex-row sm:justify-between gap-1">
-                      <dt className="text-slate-500 shrink-0">Folder Path</dt>
+                      <dt className="text-slate-500 shrink-0">Library Folder</dt>
                       <dd className="text-slate-800 sm:text-right">
-                        {file.folderDisplayPath}
+                        QRC Library
                       </dd>
                     </div>
+                    {file.tags.length > 0 && (
+                      <div className="flex flex-col sm:flex-row sm:justify-between gap-1">
+                        <dt className="text-slate-500 shrink-0">Tags</dt>
+                        <dd className="text-slate-800 sm:text-right">
+                          {file.tags.join(', ')}
+                        </dd>
+                      </div>
+                    )}
                     <div className="flex justify-between gap-2">
                       <dt className="text-slate-500">Expected Size</dt>
                       <dd className="font-mono tabular-nums text-slate-800">

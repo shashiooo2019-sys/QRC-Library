@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {
   ALL_QRC_FILES,
-  FILE_BY_ID,
+  resolveCatalogFileById,
   type QrcFileNode,
 } from './qrc-catalog';
 import type { StoredFileMeta } from './storage';
@@ -28,8 +28,8 @@ function withMetaLock<T>(task: () => Promise<T>): Promise<T> {
 }
 
 export function resolveSafeNodePath(node: QrcFileNode): string {
-  const target = path.resolve(BASE_DIR, ...node.folderPath, node.name);
-  if (!target.startsWith(BASE_DIR + path.sep)) {
+  const target = path.resolve(BASE_DIR, node.name);
+  if (path.dirname(target) !== BASE_DIR || !target.startsWith(BASE_DIR + path.sep)) {
     throw new Error('Resolved file path escapes the allowed QRC directory.');
   }
   return target;
@@ -89,7 +89,14 @@ async function readMetaStore(): Promise<MetaStore> {
       const raw = await fs.readFile(candidatePath, 'utf8');
       const parsed = JSON.parse(raw) as unknown;
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as MetaStore;
+        const normalized: MetaStore = {};
+        for (const [key, value] of Object.entries(parsed as MetaStore)) {
+          const resolved = resolveCatalogFileById(key);
+          if (resolved && value && typeof value === 'object') {
+            normalized[resolved.id] = { ...value, id: resolved.id };
+          }
+        }
+        return normalized;
       }
     } catch {
       // Try next candidate path
@@ -150,7 +157,7 @@ export async function saveFileToAppDirectory(params: {
   | { ok: true; meta: StoredFileMeta; relativeAppPath: string }
   | { ok: false; error: string; status: number }
 > {
-  const node = FILE_BY_ID[params.nodeId];
+  const node = resolveCatalogFileById(params.nodeId);
   if (!node) {
     return { ok: false, error: 'Unknown QRC catalog file ID.', status: 400 };
   }
@@ -220,7 +227,7 @@ export async function readFileFromAppDirectory(
   buffer: Buffer;
   mimeType: string;
 } | null> {
-  const node = FILE_BY_ID[nodeId];
+  const node = resolveCatalogFileById(nodeId);
   if (!node) return null;
 
   try {
@@ -237,7 +244,7 @@ export async function readFileFromAppDirectory(
 export async function deleteFileFromAppDirectory(
   nodeId: string
 ): Promise<boolean> {
-  const node = FILE_BY_ID[nodeId];
+  const node = resolveCatalogFileById(nodeId);
   if (!node) return false;
 
   const targetPath = resolveSafeNodePath(node);

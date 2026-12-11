@@ -9,6 +9,7 @@ import {
   Image as ImageIcon,
   Star,
   StickyNote,
+  Tag,
   Upload,
 } from 'lucide-react';
 import {
@@ -24,6 +25,7 @@ interface FileListRowProps {
   isPinned: boolean;
   hasNote: boolean;
   isAdmin: boolean;
+  activeTag?: string | null;
   showFolderPath?: boolean;
   onOpen: (file: QrcFileNode) => void;
   onTogglePin: (fileId: string) => void;
@@ -36,6 +38,7 @@ export function FileListRow({
   isPinned,
   hasNote,
   isAdmin,
+  activeTag = null,
   showFolderPath = false,
   onOpen,
   onTogglePin,
@@ -86,7 +89,7 @@ export function FileListRow({
             {file.name}
           </div>
 
-          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
             {isUploaded ? (
               <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -119,6 +122,27 @@ export function FileListRow({
             >
               {formatBytes(storedMeta ? storedMeta.actualBytes : file.expectedBytes)}
             </span>
+
+            {file.tags.length > 0 && (
+              <span className="inline-flex flex-wrap items-center gap-1">
+                {file.tags.map((tag) => {
+                  const isHighlighted = activeTag === tag;
+                  return (
+                    <span
+                      key={tag}
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[11px] font-medium leading-tight ${
+                        isHighlighted
+                          ? 'bg-[#0B1E3D]/10 border-[#0B1E3D]/25 text-[#0B1E3D]'
+                          : 'bg-slate-100/90 border-slate-200/80 text-slate-700'
+                      }`}
+                    >
+                      <Tag className="w-2.5 h-2.5 shrink-0 opacity-70" aria-hidden="true" />
+                      <span>{tag}</span>
+                    </span>
+                  );
+                })}
+              </span>
+            )}
 
             {showFolderPath && (
               <>

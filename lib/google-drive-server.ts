@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import {
-  ALL_QRC_FOLDERS,
-  FILE_BY_ID,
+  resolveCatalogFileById,
   type QrcFileNode,
 } from './qrc-catalog';
 import {
@@ -125,31 +124,26 @@ function hasPublicReaderPermission(
   );
 }
 
-function buildFolderStatusList(
+function buildSingleRootFolderList(
   rootFolderName: string,
-  folderIds: Record<string, string>,
-  folderPublicMap: Record<string, boolean>,
-  createdFolderIds?: Set<string>
+  rootFolderId: string | null,
+  rootIsPublic: boolean,
+  created = false
 ): DriveFolderInfo[] {
-  return ALL_QRC_FOLDERS.map((folder) => {
-    const isRoot = folder.id === '';
-    const driveFolderId = folderIds[folder.id] ?? null;
-    const displayPath = isRoot
-      ? rootFolderName
-      : `${rootFolderName} / ${folder.pathSegments.join(' / ')}`;
-    return {
-      folderId: folder.id,
-      name: isRoot ? rootFolderName : folder.name,
-      displayPath,
-      depth: folder.pathSegments.length,
-      driveFolderId,
-      webViewLink: driveFolderId
-        ? `https://drive.google.com/drive/folders/${driveFolderId}`
+  return [
+    {
+      folderId: '',
+      name: rootFolderName,
+      displayPath: rootFolderName,
+      depth: 0,
+      driveFolderId: rootFolderId,
+      webViewLink: rootFolderId
+        ? `https://drive.google.com/drive/folders/${rootFolderId}`
         : null,
-      isPublic: Boolean(folderPublicMap[folder.id]),
-      created: createdFolderIds ? createdFolderIds.has(folder.id) : false,
-    };
-  });
+      isPublic: rootIsPublic,
+      created,
+    },
+  ];
 }
 
 async function driveJsonFetch<T>(
@@ -325,7 +319,7 @@ export async function listSyncedQrcFilesInDrive(
       rootFolderName: targetRootName,
       rootFolderUrl: null,
       rootIsPublic: false,
-      folders: buildFolderStatusList(targetRootName, {}, {}),
+      folders: buildSingleRootFolderList(targetRootName, null, false),
       syncedFiles: {},
     };
   }
@@ -333,35 +327,18 @@ export async function listSyncedQrcFilesInDrive(
   const actualRootName = root.name || targetRootName;
   const rootIsPublic = hasPublicReaderPermission(root.permissions);
 
-  const [existingFolders, driveFiles] = await Promise.all([
-    queryDriveFiles(
-      accessToken,
-      `mimeType = '${FOLDER_MIME}' and trashed = false and appProperties has { key='qrcNavigatorApp' and value='true' }`
-    ),
-    queryDriveFiles(
-      accessToken,
-      `mimeType != '${FOLDER_MIME}' and trashed = false and appProperties has { key='qrcNavigatorApp' and value='true' }`
-    ),
-  ]);
-
-  const folderIds: Record<string, string> = { '': root.id };
-  const folderPublicMap: Record<string, boolean> = { '': rootIsPublic };
-
-  for (const folder of existingFolders) {
-    const fid = folder.appProperties?.qrcFolderId;
-    if (typeof fid === 'string' && fid.length > 0) {
-      folderIds[fid] = folder.id;
-      folderPublicMap[fid] =
-        rootIsPublic || hasPublicReaderPermission(folder.permissions);
-    }
-  }
+  const driveFiles = await queryDriveFiles(
+    accessToken,
+    `mimeType != '${FOLDER_MIME}' and trashed = false and appProperties has { key='qrcNavigatorApp' and value='true' }`
+  );
 
   const syncedFiles: Record<string, DriveSyncedFileInfo> = {};
   for (const df of driveFiles) {
-    const nodeId = df.appProperties?.qrcNodeId;
-    if (!nodeId || !FILE_BY_ID[nodeId]) continue;
+    const rawNodeId = df.appProperties?.qrcNodeId || df.name;
+    const node = resolveCatalogFileById(rawNodeId);
+    if (!node) continue;
     const parsedSize = df.size ? Number(df.size) : null;
-    syncedFiles[nodeId] = {
+    syncedFiles[node.id] = {
       driveFileId: df.id,
       name: df.name,
       webViewLink: `https://drive.google.com/file/d/${df.id}/view`,
@@ -377,7 +354,7 @@ export async function listSyncedQrcFilesInDrive(
     rootFolderName: actualRootName,
     rootFolderUrl: `https://drive.google.com/drive/folders/${root.id}`,
     rootIsPublic,
-    folders: buildFolderStatusList(actualRootName, folderIds, folderPublicMap),
+    folders: buildSingleRootFolderList(actualRootName, root.id, rootIsPublic),
     syncedFiles,
   };
 }
@@ -388,7 +365,7 @@ export async function ensureQrcFolderHierarchy(
 ): Promise<DriveFolderMapResult> {
   const makePublic = options.makePublic === true;
   const targetRootName = sanitizeRootFolderName(options.rootFolderName);
-  const createdFolderIds = new Set<string>();
+  let createdRoot = false;
 
   let root = await findRootFolder(accessToken, targetRootName);
   if (!root) {
@@ -397,7 +374,7 @@ export async function ensureQrcFolderHierarchy(
       qrcNavigatorRoot: 'true',
       qrcFolderId: '',
     });
-    createdFolderIds.add('');
+    createdRoot = true;
   } else if (
     root.name !== targetRootName ||
     root.appProperties?.qrcNavigatorRoot !== 'true'
@@ -418,78 +395,6 @@ export async function ensureQrcFolderHierarchy(
     rootIsPublic = true;
   }
 
-  const existingFolders = await queryDriveFiles(
-    accessToken,
-    `mimeType = '${FOLDER_MIME}' and trashed = false and appProperties has { key='qrcNavigatorApp' and value='true' }`
-  );
-
-  const folderIds: Record<string, string> = { '': root.id };
-  const folderPublicMap: Record<string, boolean> = { '': rootIsPublic };
-  for (const folder of existingFolders) {
-    const fid = folder.appProperties?.qrcFolderId;
-    if (typeof fid === 'string' && fid.length > 0) {
-      folderIds[fid] = folder.id;
-      folderPublicMap[fid] =
-        rootIsPublic || hasPublicReaderPermission(folder.permissions);
-    }
-  }
-
-  // Sort folders by depth so parents always exist before nested children
-  const sortedFolders = [...ALL_QRC_FOLDERS]
-    .filter((f) => f.id !== '')
-    .sort((a, b) => a.pathSegments.length - b.pathSegments.length);
-
-  for (const folder of sortedFolders) {
-    let driveFolderId = folderIds[folder.id];
-    let isFolderPublic = folderPublicMap[folder.id] ?? false;
-
-    if (!driveFolderId) {
-      const parentKey = folder.parentPath.join('/');
-      const parentDriveId = folderIds[parentKey] ?? root.id;
-
-      const escapedName = escapeDriveQueryValue(folder.name);
-      const existingByName = await queryDriveFiles(
-        accessToken,
-        `mimeType = '${FOLDER_MIME}' and trashed = false and name = '${escapedName}' and '${parentDriveId}' in parents`
-      );
-
-      if (existingByName.length > 0) {
-        driveFolderId = existingByName[0].id;
-        isFolderPublic =
-          rootIsPublic ||
-          hasPublicReaderPermission(existingByName[0].permissions);
-        if (existingByName[0].appProperties?.qrcFolderId !== folder.id) {
-          await updateDriveFolderMetadata(accessToken, driveFolderId, {
-            appProperties: {
-              qrcNavigatorApp: 'true',
-              qrcFolderId: folder.id,
-            },
-          });
-        }
-      } else {
-        const created = await createDriveFolder(
-          accessToken,
-          folder.name,
-          parentDriveId,
-          {
-            qrcNavigatorApp: 'true',
-            qrcFolderId: folder.id,
-          }
-        );
-        driveFolderId = created.id;
-        isFolderPublic = rootIsPublic;
-        createdFolderIds.add(folder.id);
-      }
-      folderIds[folder.id] = driveFolderId;
-    }
-
-    if (makePublic && !isFolderPublic) {
-      await makeDriveItemPublic(accessToken, driveFolderId);
-      isFolderPublic = true;
-    }
-    folderPublicMap[folder.id] = isFolderPublic;
-  }
-
   if (makePublic || rootIsPublic) {
     await upsertPublicDriveRoot({
       rootFolderId: root.id,
@@ -502,14 +407,14 @@ export async function ensureQrcFolderHierarchy(
     rootFolderName: targetRootName,
     rootFolderUrl: `https://drive.google.com/drive/folders/${root.id}`,
     rootIsPublic,
-    folderIds,
-    folders: buildFolderStatusList(
+    folderIds: { '': root.id },
+    folders: buildSingleRootFolderList(
       targetRootName,
-      folderIds,
-      folderPublicMap,
-      createdFolderIds
+      root.id,
+      rootIsPublic,
+      createdRoot
     ),
-    createdCount: createdFolderIds.size,
+    createdCount: createdRoot ? 1 : 0,
   };
 }
 
@@ -546,7 +451,7 @@ export async function uploadQrcNodeToDrive(params: {
   file: DriveSyncedFileInfo;
 }> {
   const makePublic = params.makePublic === true;
-  const node: QrcFileNode | undefined = FILE_BY_ID[params.nodeId];
+  const node: QrcFileNode | undefined = resolveCatalogFileById(params.nodeId);
   if (!node) {
     throw new DriveApiError('Unknown QRC catalog file ID.', 400);
   }
@@ -565,8 +470,7 @@ export async function uploadQrcNodeToDrive(params: {
       makePublic,
       rootFolderName: params.rootFolderName,
     });
-    const folderKey = node.folderPath.join('/');
-    targetParentId = hierarchy.folderIds[folderKey] ?? hierarchy.rootFolderId;
+    targetParentId = hierarchy.rootFolderId;
   }
 
   const escapedNodeId = escapeDriveQueryValue(node.id);

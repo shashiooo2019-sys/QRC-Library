@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { FILE_BY_ID } from './qrc-catalog';
+import { resolveCatalogFileById } from './qrc-catalog';
 
 const BASE_DIR = path.resolve(process.cwd(), 'public', 'qrc-files');
 const DRIVE_MANIFEST_PATH = path.resolve(BASE_DIR, 'drive-manifest.json');
@@ -56,16 +56,17 @@ export async function readPublicDriveManifest(): Promise<PublicDriveManifest> {
 
     const validFiles: Record<string, PublicDriveFileEntry> = {};
     if (parsed.files && typeof parsed.files === 'object') {
-      for (const [nodeId, entry] of Object.entries(parsed.files)) {
-        if (!FILE_BY_ID[nodeId]) continue;
+      for (const [rawNodeId, entry] of Object.entries(parsed.files)) {
+        const node = resolveCatalogFileById(rawNodeId);
+        if (!node) continue;
         if (!entry || typeof entry !== 'object') continue;
         if (typeof entry.driveFileId !== 'string' || !isValidDriveId(entry.driveFileId)) {
           continue;
         }
-        validFiles[nodeId] = {
-          nodeId,
+        validFiles[node.id] = {
+          nodeId: node.id,
           driveFileId: entry.driveFileId,
-          name: FILE_BY_ID[nodeId].name,
+          name: node.name,
           webViewLink: `https://drive.google.com/file/d/${entry.driveFileId}/view`,
           isPublic: Boolean(entry.isPublic),
           size: typeof entry.size === 'number' && Number.isFinite(entry.size) ? entry.size : null,
@@ -132,7 +133,7 @@ export async function upsertPublicDriveFile(params: {
   size: number | null;
   modifiedTime: string | null;
 }): Promise<PublicDriveManifest> {
-  const node = FILE_BY_ID[params.nodeId];
+  const node = resolveCatalogFileById(params.nodeId);
   if (!node) {
     throw new Error('Unknown QRC catalog file ID.');
   }

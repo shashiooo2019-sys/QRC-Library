@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import {
   ALL_QRC_FILES,
-  ALL_QRC_FOLDERS,
   formatBytes,
   formatExactBytes,
   TOTAL_QRC_FILE_COUNT,
@@ -125,15 +124,6 @@ export function UploadPanel({
     [storedMetaMap]
   );
 
-  const groupedFoldersWithFiles = useMemo(() => {
-    return ALL_QRC_FOLDERS.filter((folder) => folder.files.length > 0).map(
-      (folder) => ({
-        label: folder.id ? `QRC / ${folder.pathSegments.join(' / ')}` : 'QRC (Root)',
-        files: folder.files,
-      })
-    );
-  }, []);
-
   const filteredChecklist = useMemo(() => {
     const q = checklistQuery.trim().toLowerCase();
     return ALL_QRC_FILES.filter((node) => {
@@ -141,10 +131,7 @@ export function UploadPanel({
       if (checklistFilter === 'pending' && isUp) return false;
       if (checklistFilter === 'uploaded' && !isUp) return false;
       if (!q) return true;
-      return (
-        node.name.toLowerCase().includes(q) ||
-        node.folderDisplayPath.toLowerCase().includes(q)
-      );
+      return node.name.toLowerCase().includes(q);
     });
   }, [checklistFilter, checklistQuery, storedMetaMap]);
 
@@ -249,12 +236,12 @@ export function UploadPanel({
               <span className="font-mono text-xs text-slate-800">
                 ICAO Alphabets.png
               </span>
-              . Files match automatically by exact filename and are saved
-              directly inside the app files at{' '}
+              . Folder structure is ignored — all files match by filename and
+              are saved directly inside one single folder (
               <span className="font-mono text-xs text-slate-800">
                 public/qrc-files/
-              </span>{' '}
-              so they are available to all users.
+              </span>
+              ).
             </p>
           </div>
           <div className="sm:text-right shrink-0">
@@ -517,22 +504,18 @@ export function UploadPanel({
                       }
                       className="flex-1 min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
                     >
-                      <option value="">Choose target QRC node...</option>
-                      {groupedFoldersWithFiles.map((group) => (
-                        <optgroup key={group.label} label={group.label}>
-                          {group.files.map((node) => {
-                            const statusLabel = storedMetaMap[node.id]
-                              ? '[Uploaded] '
-                              : '[Pending] ';
-                            return (
-                              <option key={node.id} value={node.id}>
-                                {statusLabel}
-                                {node.name}
-                              </option>
-                            );
-                          })}
-                        </optgroup>
-                      ))}
+                      <option value="">Choose target QRC file...</option>
+                      {ALL_QRC_FILES.map((node) => {
+                        const statusLabel = storedMetaMap[node.id]
+                          ? '[Uploaded] '
+                          : '[Pending] ';
+                        return (
+                          <option key={node.id} value={node.id}>
+                            {statusLabel}
+                            {node.name}
+                          </option>
+                        );
+                      })}
                     </select>
 
                     <div className="flex items-center gap-2">
@@ -672,7 +655,7 @@ export function UploadPanel({
               type="search"
               value={checklistQuery}
               onChange={(e) => setChecklistQuery(e.target.value)}
-              placeholder="Filter checklist by filename or folder..."
+              placeholder="Filter checklist by filename..."
               className="w-full min-h-[44px] pl-10 pr-4 rounded-xl border border-slate-200 bg-slate-50/70 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#0B1E3D]"
             />
           </div>
@@ -715,12 +698,6 @@ export function UploadPanel({
                           <span>Pending</span>
                         </span>
                       )}
-                      <span aria-hidden="true" className="text-slate-300">
-                        ·
-                      </span>
-                      <span className="truncate max-w-[220px]">
-                        {node.folderDisplayPath}
-                      </span>
                       <span aria-hidden="true" className="text-slate-300">
                         ·
                       </span>

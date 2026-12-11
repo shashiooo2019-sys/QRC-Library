@@ -4,13 +4,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Clock,
   Cloud,
   CloudUpload,
   ExternalLink,
-  Folder,
   FolderOpen,
   FolderPlus,
   Globe,
@@ -25,10 +22,7 @@ import {
 } from 'lucide-react';
 import {
   ALL_QRC_FILES,
-  ALL_QRC_FOLDERS,
-  FOLDER_BY_ID,
   formatBytes,
-  getFolderFilesRecursive,
   TOTAL_QRC_FILE_COUNT,
   type QrcFileNode,
 } from '@/lib/qrc-catalog';
@@ -42,31 +36,12 @@ import {
   type GoogleDriveUser,
 } from '@/lib/google-drive-auth';
 import type {
-  DriveFolderInfo,
   DriveFolderMapResult,
   DriveStatusResult,
   DriveSyncedFileInfo,
 } from '@/lib/google-drive-server';
 
 const DEFAULT_ROOT_FOLDER_NAME = 'QRC Library';
-
-function buildDefaultFolderList(rootName: string): DriveFolderInfo[] {
-  return ALL_QRC_FOLDERS.map((folder) => {
-    const isRoot = folder.id === '';
-    return {
-      folderId: folder.id,
-      name: isRoot ? rootName : folder.name,
-      displayPath: isRoot
-        ? rootName
-        : `${rootName} / ${folder.pathSegments.join(' / ')}`,
-      depth: folder.pathSegments.length,
-      driveFolderId: null,
-      webViewLink: null,
-      isPublic: false,
-      created: false,
-    };
-  });
-}
 
 export interface PublicDriveSummary {
   rootFolderUrl: string | null;
@@ -85,10 +60,9 @@ interface GoogleDrivePanelProps {
 
 type ConfirmAction =
   | {
-      kind: 'create-folders';
+      kind: 'create-folder';
       rootFolderName: string;
       makePublic: boolean;
-      missingCount: number;
     }
   | {
       kind: 'save-batch';
@@ -159,11 +133,7 @@ export function GoogleDrivePanel({
   const [rootIsPublic, setRootIsPublic] = useState<boolean>(
     publicDriveSummary?.rootIsPublic ?? false
   );
-  const [driveFolders, setDriveFolders] = useState<DriveFolderInfo[]>(() =>
-    buildDefaultFolderList(DEFAULT_ROOT_FOLDER_NAME)
-  );
-  const [showFolderTree, setShowFolderTree] = useState(true);
-  const [isCreatingFolders, setIsCreatingFolders] = useState(false);
+  const [isCreatingFolder, setIsCreatingFolder] = useState(false);
   const [syncedFiles, setSyncedFiles] = useState<
     Record<string, DriveSyncedFileInfo>
   >({});
@@ -228,9 +198,6 @@ export function GoogleDrivePanel({
         setRootIsPublic(Boolean(data.rootIsPublic));
         if (data.rootFolderName) {
           setRootFolderName(data.rootFolderName);
-        }
-        if (Array.isArray(data.folders) && data.folders.length > 0) {
-          setDriveFolders(data.folders);
         }
         setSyncedFiles(data.syncedFiles || {});
       } catch (err) {
@@ -298,9 +265,6 @@ export function GoogleDrivePanel({
         if (data.rootFolderName) {
           setRootFolderName(data.rootFolderName);
         }
-        if (Array.isArray(data.folders) && data.folders.length > 0) {
-          setDriveFolders(data.folders);
-        }
         setSyncedFiles(data.syncedFiles || {});
         setSyncError(null);
       } catch (err) {
@@ -348,7 +312,6 @@ export function GoogleDrivePanel({
     setDriveUser(null);
     setAccessToken(null);
     setNeedsAuth(true);
-    setDriveFolders(buildDefaultFolderList(DEFAULT_ROOT_FOLDER_NAME));
     setRootFolderName(DEFAULT_ROOT_FOLDER_NAME);
     setSyncedFiles({});
     setFailedItems([]);
@@ -384,12 +347,6 @@ export function GoogleDrivePanel({
   );
 
   const syncPercent = Math.round((syncedCount / TOTAL_QRC_FILE_COUNT) * 100);
-  const totalFolderCount = ALL_QRC_FOLDERS.length;
-  const createdFolderCount = useMemo(
-    () => driveFolders.filter((f) => Boolean(f.driveFolderId)).length,
-    [driveFolders]
-  );
-  const missingFolderCount = Math.max(0, totalFolderCount - createdFolderCount);
 
   const filteredFiles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -398,14 +355,11 @@ export function GoogleDrivePanel({
       if (filterMode === 'unsynced' && isSynced) return false;
       if (filterMode === 'synced' && !isSynced) return false;
       if (!q) return true;
-      return (
-        node.name.toLowerCase().includes(q) ||
-        node.folderDisplayPath.toLowerCase().includes(q)
-      );
+      return node.name.toLowerCase().includes(q);
     });
   }, [filterMode, searchQuery, syncedFiles]);
 
-  const ensureFoldersOnServer = useCallback(
+  const ensureRootFolderOnServer = useCallback(
     async (
       token: string,
       makePublic: boolean,
@@ -432,9 +386,9 @@ export function GoogleDrivePanel({
         throw new Error('Google Drive session expired. Please sign in again.');
       }
 
-      if (!res.ok || !data?.folderIds) {
+      if (!res.ok || !data?.rootFolderId) {
         throw new Error(
-          data?.error || 'Could not create QRC Library folders in Google Drive.'
+          data?.error || 'Could not prepare QRC Library folder in Google Drive.'
         );
       }
 
@@ -443,15 +397,12 @@ export function GoogleDrivePanel({
       if (data.rootFolderName) {
         setRootFolderName(data.rootFolderName);
       }
-      if (Array.isArray(data.folders) && data.folders.length > 0) {
-        setDriveFolders(data.folders);
-      }
       return data;
     },
     [handleTokenExpired]
   );
 
-  const executeCreateFolders = useCallback(
+  const executeCreateRootFolder = useCallback(
     async (targetRootName: string, makePublic: boolean) => {
       const token = accessToken || getGoogleDriveAccessToken();
       if (!token) {
@@ -459,47 +410,34 @@ export function GoogleDrivePanel({
         return;
       }
 
-      setIsCreatingFolders(true);
+      setIsCreatingFolder(true);
       setSyncError(null);
       try {
-        const result = await ensureFoldersOnServer(
+        const result = await ensureRootFolderOnServer(
           token,
           makePublic,
           targetRootName
         );
         await onRefreshAppCatalog();
-        setShowFolderTree(true);
-        if (result.createdCount > 0) {
-          onNotify(
-            `Created ${result.createdCount} ${
-              result.createdCount === 1 ? 'folder' : 'folders'
-            } — all ${totalFolderCount} folders & subfolders are ready in "${result.rootFolderName}".`
-          );
-        } else {
-          onNotify(
-            `Verified all ${totalFolderCount} folders & subfolders in "${result.rootFolderName}"${
-              result.rootIsPublic ? ' (public read-only)' : ''
-            }.`
-          );
-        }
+        onNotify(
+          result.createdCount > 0
+            ? `Created "${result.rootFolderName}" folder in Google Drive${
+                result.rootIsPublic ? ' (public read-only)' : ''
+              }.`
+            : `"${result.rootFolderName}" folder is ready in Google Drive.`
+        );
       } catch (err) {
         const message =
           err instanceof Error
             ? err.message
-            : 'Unable to create QRC Library folders in Google Drive.';
+            : 'Unable to create QRC Library folder in Google Drive.';
         setSyncError(message);
         onNotify(message, 'error');
       } finally {
-        setIsCreatingFolders(false);
+        setIsCreatingFolder(false);
       }
     },
-    [
-      accessToken,
-      ensureFoldersOnServer,
-      onRefreshAppCatalog,
-      onNotify,
-      totalFolderCount,
-    ]
+    [accessToken, ensureRootFolderOnServer, onRefreshAppCatalog, onNotify]
   );
 
   const syncSingleNodeRequest = useCallback(
@@ -598,9 +536,7 @@ export function GoogleDrivePanel({
       setSyncProgress({
         completed: 0,
         total: nodes.length,
-        currentName: makePublic
-          ? `Creating ${DEFAULT_ROOT_FOLDER_NAME} folders in Google Drive & setting public access...`
-          : `Preparing ${DEFAULT_ROOT_FOLDER_NAME} folders in Google Drive...`,
+        currentName: `Preparing "${DEFAULT_ROOT_FOLDER_NAME}" folder in Google Drive...`,
       });
 
       let createdCount = 0;
@@ -609,7 +545,7 @@ export function GoogleDrivePanel({
       const newFailures: FailedDriveSyncItem[] = [];
 
       try {
-        const hierarchy = await ensureFoldersOnServer(
+        const hierarchy = await ensureRootFolderOnServer(
           token,
           makePublic,
           DEFAULT_ROOT_FOLDER_NAME
@@ -625,15 +561,12 @@ export function GoogleDrivePanel({
             currentName: node.name,
           });
 
-          const folderKey = node.folderPath.join('/');
-          const parentFolderId =
-            hierarchy.folderIds[folderKey] ?? hierarchy.rootFolderId;
-
           try {
             const result = await syncSingleNodeRequest({
               token,
               node,
-              parentFolderId,
+              parentFolderId: hierarchy.rootFolderId,
+              rootFolderName: DEFAULT_ROOT_FOLDER_NAME,
               overwrite,
               makePublic,
             });
@@ -667,7 +600,6 @@ export function GoogleDrivePanel({
           });
         }
 
-        // Refresh app catalog so User View & Document Viewer immediately pick up the public Drive links
         await onRefreshAppCatalog();
 
         if (newFailures.length > 0) {
@@ -698,7 +630,7 @@ export function GoogleDrivePanel({
           if (updatedCount > 0) parts.push(`${updatedCount} updated`);
           if (skippedCount > 0) parts.push(`${skippedCount} shared publicly`);
           onNotify(
-            `Google Drive push complete (${parts.join(', ') || 'all synced'}) and linked for deployed app users.`
+            `Google Drive push complete (${parts.join(', ') || 'all synced'}) in one flat "${DEFAULT_ROOT_FOLDER_NAME}" folder.`
           );
         } else {
           onNotify(
@@ -720,7 +652,7 @@ export function GoogleDrivePanel({
     },
     [
       accessToken,
-      ensureFoldersOnServer,
+      ensureRootFolderOnServer,
       syncSingleNodeRequest,
       onRefreshAppCatalog,
       onNotify,
@@ -784,8 +716,8 @@ export function GoogleDrivePanel({
     setPendingConfirm(null);
     if (!action) return;
 
-    if (action.kind === 'create-folders') {
-      await executeCreateFolders(action.rootFolderName, action.makePublic);
+    if (action.kind === 'create-folder') {
+      await executeCreateRootFolder(action.rootFolderName, action.makePublic);
     } else if (action.kind === 'save-batch') {
       await executeBatchSync(action.nodes, action.overwrite, action.makePublic);
     } else if (action.kind === 'save-single') {
@@ -797,15 +729,6 @@ export function GoogleDrivePanel({
     } else if (action.kind === 'trash-single') {
       await executeTrashSingle(action.node, action.driveFileId);
     }
-  };
-
-  const requestCreateAllFolders = () => {
-    setPendingConfirm({
-      kind: 'create-folders',
-      rootFolderName: DEFAULT_ROOT_FOLDER_NAME,
-      makePublic: true,
-      missingCount: missingFolderCount,
-    });
   };
 
   const requestPushAllPublic = () => {
@@ -868,7 +791,7 @@ export function GoogleDrivePanel({
     });
   };
 
-  // Unauthenticated / Connect Screen (also shows public Drive library if already published!)
+  // Unauthenticated / Connect Screen
   if (needsAuth || !accessToken) {
     return (
       <div className="space-y-6 max-w-2xl mx-auto">
@@ -897,7 +820,10 @@ export function GoogleDrivePanel({
               >
                 <FolderOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>Open Public QRC Library</span>
-                <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <ExternalLink
+                  className="w-3.5 h-3.5 shrink-0"
+                  aria-hidden="true"
+                />
               </a>
             </div>
           </section>
@@ -912,20 +838,16 @@ export function GoogleDrivePanel({
             Connect Google Drive
           </h1>
           <p className="mt-2 text-sm text-slate-600 max-w-lg mx-auto leading-relaxed">
-            Sign in with Google to create all{' '}
-            <span className="font-mono font-semibold text-slate-800">
-              {totalFolderCount}
-            </span>{' '}
-            folders &amp; subfolders inside{' '}
-            <span className="font-mono font-semibold text-slate-800">
-              QRC Library/
-            </span>
-            , push all{' '}
+            Sign in with Google to save all{' '}
             <span className="font-mono font-semibold text-slate-800">
               {localAvailableFiles.length}
             </span>{' '}
-            QRC files with public read-only access, and make them automatically
-            available when deployed.
+            QRC files directly inside one single{' '}
+            <span className="font-mono font-semibold text-slate-800">
+              QRC Library
+            </span>{' '}
+            folder (no subfolders), share them publicly as read-only, and make
+            them automatically available when deployed.
           </p>
 
           <div className="mt-6 flex justify-center">
@@ -986,11 +908,12 @@ export function GoogleDrivePanel({
           <div className="mt-6 pt-5 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-3 text-left text-xs text-slate-600">
             <div className="rounded-xl bg-slate-50 p-3">
               <div className="font-semibold text-slate-900">
-                Full Folder Tree
+                Single Flat Folder
               </div>
               <p className="mt-0.5">
-                Creates all {totalFolderCount} folders &amp; subfolders inside{' '}
-                <span className="font-mono">QRC Library/</span>.
+                Saves all {TOTAL_QRC_FILE_COUNT} files directly inside{' '}
+                <span className="font-mono">QRC Library/</span> with no
+                subfolders.
               </p>
             </div>
             <div className="rounded-xl bg-slate-50 p-3">
@@ -1034,12 +957,12 @@ export function GoogleDrivePanel({
               Google Drive — {rootFolderName}
             </h1>
             <p className="mt-1 text-sm text-slate-600 max-w-2xl">
-              Create all {totalFolderCount} folders &amp; subfolders inside{' '}
+              Push all {TOTAL_QRC_FILE_COUNT} QRC files directly into one flat{' '}
               <span className="font-mono text-xs text-slate-800">
                 {DEFAULT_ROOT_FOLDER_NAME}/
               </span>{' '}
-              and push all {TOTAL_QRC_FILE_COUNT} QRC files with public
-              read-only sharing so they work automatically when deployed.
+              folder (no subfolders) with public read-only sharing so they work
+              automatically when deployed.
             </p>
           </div>
 
@@ -1062,7 +985,7 @@ export function GoogleDrivePanel({
 
             <button
               type="button"
-              disabled={isLoadingStatus || isSyncing || isCreatingFolders}
+              disabled={isLoadingStatus || isSyncing || isCreatingFolder}
               onClick={() =>
                 void fetchDriveStatus(accessToken, DEFAULT_ROOT_FOLDER_NAME)
               }
@@ -1090,12 +1013,11 @@ export function GoogleDrivePanel({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <div className="text-xs text-slate-500">
-                Google Drive Library Status
+                Single-Folder Google Drive Status
               </div>
               <div className="font-mono text-base sm:text-lg font-semibold text-[#0B1E3D] tabular-nums">
-                {createdFolderCount} / {totalFolderCount} folders ·{' '}
-                {syncedCount} / {TOTAL_QRC_FILE_COUNT} files ·{' '}
-                {publicSyncedCount} public
+                {syncedCount} / {TOTAL_QRC_FILE_COUNT} files in{' '}
+                {rootFolderName} · {publicSyncedCount} public
               </div>
             </div>
             <div className="flex items-center gap-2 text-xs font-mono text-slate-500 tabular-nums">
@@ -1122,12 +1044,12 @@ export function GoogleDrivePanel({
             />
           </div>
 
-          {isCreatingFolders ? (
+          {isCreatingFolder ? (
             <div className="mt-4 flex items-center gap-2.5 pt-3 border-t border-slate-200/80">
               <Loader2 className="w-4 h-4 text-[#0B1E3D] animate-spin shrink-0" />
               <div className="text-sm font-semibold text-slate-900">
-                Creating all {totalFolderCount} folders &amp; subfolders inside{' '}
-                {DEFAULT_ROOT_FOLDER_NAME}...
+                Creating &ldquo;{DEFAULT_ROOT_FOLDER_NAME}&rdquo; folder in
+                Google Drive...
               </div>
             </div>
           ) : isSyncing && syncProgress ? (
@@ -1160,34 +1082,30 @@ export function GoogleDrivePanel({
             </div>
           ) : (
             <div className="mt-4 flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5">
-              <button
-                type="button"
-                disabled={isLoadingStatus}
-                onClick={requestCreateAllFolders}
-                className={`min-h-[48px] px-4 rounded-xl text-sm font-medium active:scale-[0.99] transition-all inline-flex items-center justify-center gap-2 disabled:opacity-50 whitespace-nowrap ${
-                  missingFolderCount > 0
-                    ? 'bg-[#0B1E3D] text-white hover:bg-[#142D57]'
-                    : 'bg-white border border-slate-300 text-slate-800 hover:bg-slate-100'
-                }`}
-              >
-                <FolderPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>
-                  {missingFolderCount > 0
-                    ? `Create All ${totalFolderCount} Folders & Subfolders`
-                    : `Verify All ${totalFolderCount} Folders in ${DEFAULT_ROOT_FOLDER_NAME}`}
-                </span>
-              </button>
+              {!rootFolderUrl && (
+                <button
+                  type="button"
+                  disabled={isLoadingStatus}
+                  onClick={() =>
+                    setPendingConfirm({
+                      kind: 'create-folder',
+                      rootFolderName: DEFAULT_ROOT_FOLDER_NAME,
+                      makePublic: true,
+                    })
+                  }
+                  className="min-h-[48px] px-4 rounded-xl bg-white border border-slate-300 text-slate-800 text-sm font-medium hover:bg-slate-100 active:scale-[0.99] transition-all inline-flex items-center justify-center gap-2 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <FolderPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Create {DEFAULT_ROOT_FOLDER_NAME} Folder</span>
+                </button>
+              )}
 
               {filesNeedingPublicPush.length > 0 && (
                 <button
                   type="button"
                   disabled={isLoadingStatus}
                   onClick={requestPushAllPublic}
-                  className={`min-h-[48px] px-5 rounded-xl text-sm font-medium active:scale-[0.99] transition-all inline-flex items-center justify-center gap-2 disabled:opacity-50 whitespace-nowrap ${
-                    missingFolderCount === 0
-                      ? 'bg-[#0B1E3D] text-white hover:bg-[#142D57]'
-                      : 'bg-emerald-700 text-white hover:bg-emerald-800'
-                  }`}
+                  className="min-h-[48px] px-5 rounded-xl bg-[#0B1E3D] text-white text-sm font-medium hover:bg-[#142D57] active:scale-[0.99] transition-all inline-flex items-center justify-center gap-2 disabled:opacity-50 whitespace-nowrap"
                 >
                   <Globe className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>
@@ -1225,145 +1143,6 @@ export function GoogleDrivePanel({
               aria-hidden="true"
             />
             <span>{syncError}</span>
-          </div>
-        )}
-      </section>
-
-      {/* QRC Library Folder & Subfolder Hierarchy Checklist */}
-      <section className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden">
-        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => setShowFolderTree((prev) => !prev)}
-            className="flex items-center gap-2.5 text-left min-w-0"
-          >
-            <FolderOpen
-              className="w-4 h-4 text-[#0B1E3D] shrink-0"
-              aria-hidden="true"
-            />
-            <div className="min-w-0">
-              <h2 className="text-base font-semibold text-slate-900">
-                {DEFAULT_ROOT_FOLDER_NAME} Folder Structure
-              </h2>
-              <p className="text-xs text-slate-500">
-                {createdFolderCount} of {totalFolderCount} folders &amp;
-                subfolders created in Google Drive
-              </p>
-            </div>
-            {showFolderTree ? (
-              <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
-            ) : (
-              <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
-            )}
-          </button>
-
-          {missingFolderCount > 0 && (
-            <button
-              type="button"
-              disabled={isLoadingStatus || isSyncing || isCreatingFolders}
-              onClick={requestCreateAllFolders}
-              className="min-h-[40px] px-3.5 rounded-xl bg-[#0B1E3D] text-white text-xs font-medium hover:bg-[#142D57] inline-flex items-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
-            >
-              <FolderPlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>Create Missing ({missingFolderCount})</span>
-            </button>
-          )}
-        </div>
-
-        {showFolderTree && (
-          <div className="divide-y divide-slate-100">
-            {driveFolders.map((folder) => {
-              const catalogFolder = FOLDER_BY_ID[folder.folderId];
-              const fileCount = catalogFolder
-                ? folder.folderId === ''
-                  ? catalogFolder.files.length
-                  : getFolderFilesRecursive(catalogFolder).length
-                : 0;
-              const isCreated = Boolean(folder.driveFolderId);
-
-              return (
-                <div
-                  key={folder.folderId || '__root__'}
-                  className="px-4 sm:px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50/70"
-                >
-                  <div
-                    className={`flex items-center gap-2.5 min-w-0 ${
-                      folder.depth === 0
-                        ? 'pl-0'
-                        : folder.depth === 1
-                        ? 'pl-5'
-                        : 'pl-10'
-                    }`}
-                  >
-                    {folder.depth === 0 ? (
-                      <FolderOpen
-                        className="w-4 h-4 text-[#0B1E3D] shrink-0"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <Folder
-                        className={`w-4 h-4 shrink-0 ${
-                          isCreated ? 'text-[#0B1E3D]' : 'text-slate-400'
-                        }`}
-                        aria-hidden="true"
-                      />
-                    )}
-                    <div className="min-w-0">
-                      <div className="text-sm font-medium text-slate-900 truncate">
-                        {folder.name}
-                      </div>
-                      <div className="text-xs text-slate-500 flex items-center gap-1.5">
-                        <span className="font-mono tabular-nums">
-                          {fileCount} {fileCount === 1 ? 'file' : 'files'}
-                        </span>
-                        {folder.depth === 2 && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>Subfolder</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    {isCreated ? (
-                      <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
-                        <CheckCircle2
-                          className="w-3.5 h-3.5 shrink-0"
-                          aria-hidden="true"
-                        />
-                        <span>{folder.isPublic ? 'Public' : 'Created'}</span>
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 text-xs text-amber-700">
-                        <Clock
-                          className="w-3.5 h-3.5 shrink-0"
-                          aria-hidden="true"
-                        />
-                        <span>Not created</span>
-                      </span>
-                    )}
-
-                    {folder.webViewLink && (
-                      <a
-                        href={folder.webViewLink}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        title={`Open ${folder.displayPath} in Google Drive`}
-                        className="min-h-[36px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap"
-                      >
-                        <ExternalLink
-                          className="w-3 h-3 shrink-0"
-                          aria-hidden="true"
-                        />
-                        <span>Open</span>
-                      </a>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
           </div>
         )}
       </section>
@@ -1437,7 +1216,7 @@ export function GoogleDrivePanel({
         <div className="p-4 sm:p-5 border-b border-slate-200/80 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <h2 className="text-base font-semibold text-slate-900">
-              QRC Files in Google Drive
+              QRC Files in {rootFolderName}
             </h2>
 
             <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl self-start sm:self-auto">
@@ -1486,7 +1265,7 @@ export function GoogleDrivePanel({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter QRC files by filename or folder..."
+              placeholder="Filter QRC files by filename..."
               className="w-full min-h-[44px] pl-10 pr-4 rounded-xl border border-slate-200 bg-slate-50/70 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#0B1E3D]"
             />
           </div>
@@ -1542,8 +1321,8 @@ export function GoogleDrivePanel({
                       <span aria-hidden="true" className="text-slate-300">
                         ·
                       </span>
-                      <span className="truncate max-w-[240px]">
-                        {node.folderDisplayPath}
+                      <span className="font-mono uppercase text-[11px] text-slate-600">
+                        {node.fileType}
                       </span>
                       <span aria-hidden="true" className="text-slate-300">
                         ·
@@ -1645,8 +1424,8 @@ export function GoogleDrivePanel({
                 id="drive-confirm-title"
                 className="text-base font-semibold text-slate-900"
               >
-                {pendingConfirm.kind === 'create-folders'
-                  ? `Create All ${totalFolderCount} Folders in ${pendingConfirm.rootFolderName}?`
+                {pendingConfirm.kind === 'create-folder'
+                  ? `Create "${pendingConfirm.rootFolderName}" Folder in Drive?`
                   : pendingConfirm.kind === 'trash-single'
                   ? 'Move File to Google Drive Trash?'
                   : pendingConfirm.kind === 'save-single'
@@ -1655,7 +1434,7 @@ export function GoogleDrivePanel({
                     : 'Push & Share File Publicly in Drive?'
                   : pendingConfirm.overwrite
                   ? 'Update All QRC Files Publicly in Drive?'
-                  : `Push ${DEFAULT_ROOT_FOLDER_NAME} Publicly to Google Drive?`}
+                  : `Push All Files to ${DEFAULT_ROOT_FOLDER_NAME} (Public)?`}
               </h3>
               <button
                 type="button"
@@ -1668,44 +1447,22 @@ export function GoogleDrivePanel({
             </div>
 
             <div className="px-5 py-4 text-sm text-slate-600 space-y-3">
-              {pendingConfirm.kind === 'create-folders' && (
+              {pendingConfirm.kind === 'create-folder' && (
                 <>
                   <p>
-                    This will create all{' '}
-                    <span className="font-semibold text-slate-900">
-                      {totalFolderCount}
-                    </span>{' '}
-                    folders &amp; subfolders inside{' '}
+                    This will create one single folder named{' '}
                     <span className="font-mono text-xs text-slate-800">
-                      {pendingConfirm.rootFolderName}/
+                      {pendingConfirm.rootFolderName}
                     </span>{' '}
-                    in your Google Drive (existing folders will be reused, not
-                    duplicated):
+                    in your Google Drive (with no subfolders) to hold all{' '}
+                    {TOTAL_QRC_FILE_COUNT} QRC files.
                   </p>
-                  <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3 text-xs font-mono text-slate-700 max-h-44 overflow-y-auto space-y-1">
-                    {ALL_QRC_FOLDERS.map((f) => (
-                      <div
-                        key={f.id || '__root__'}
-                        className={
-                          f.pathSegments.length === 0
-                            ? 'pl-0'
-                            : f.pathSegments.length === 1
-                            ? 'pl-3.5'
-                            : 'pl-7'
-                        }
-                      >
-                        {f.id === ''
-                          ? `${pendingConfirm.rootFolderName}/`
-                          : `${f.name}/`}
-                      </div>
-                    ))}
-                  </div>
                   {pendingConfirm.makePublic && (
                     <p className="rounded-xl bg-amber-50 border border-amber-200/80 p-3 text-xs text-amber-900 font-medium">
                       Public sharing: &ldquo;{pendingConfirm.rootFolderName}
-                      &rdquo; and all subfolders will be set to &ldquo;Anyone
-                      with the link can view&rdquo; so deployed app users can
-                      access documents without signing in.
+                      &rdquo; will be set to &ldquo;Anyone with the link can
+                      view&rdquo; so deployed app users can open files without
+                      signing in.
                     </p>
                   )}
                 </>
@@ -1722,9 +1479,6 @@ export function GoogleDrivePanel({
                     <div className="font-medium text-slate-900 break-words">
                       {pendingConfirm.node.name}
                     </div>
-                    <div className="text-slate-500 mt-0.5">
-                      {pendingConfirm.node.folderDisplayPath}
-                    </div>
                   </div>
                 </>
               )}
@@ -1734,14 +1488,11 @@ export function GoogleDrivePanel({
                   <p>
                     {pendingConfirm.overwrite
                       ? `This will overwrite the existing file in Google Drive (${DEFAULT_ROOT_FOLDER_NAME}/), share it publicly ("Anyone with the link can view"), and save its link into the app:`
-                      : `This will save the file into your Google Drive ${DEFAULT_ROOT_FOLDER_NAME}/ folder, share it publicly ("Anyone with the link can view"), and save its link into the app:`}
+                      : `This will save the file directly into your Google Drive "${DEFAULT_ROOT_FOLDER_NAME}" folder, share it publicly ("Anyone with the link can view"), and save its link into the app:`}
                   </p>
                   <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3 text-xs">
                     <div className="font-medium text-slate-900 break-words">
                       {pendingConfirm.node.name}
-                    </div>
-                    <div className="text-slate-500 mt-0.5">
-                      {pendingConfirm.node.folderDisplayPath}
                     </div>
                   </div>
                 </>
@@ -1750,12 +1501,11 @@ export function GoogleDrivePanel({
               {pendingConfirm.kind === 'save-batch' && (
                 <>
                   <p>
-                    QRC Navigator will create/verify the complete nested{' '}
+                    All files will be saved flat inside one single{' '}
                     <span className="font-mono text-xs text-slate-800">
                       {DEFAULT_ROOT_FOLDER_NAME}/
                     </span>{' '}
-                    structure ({totalFolderCount} folders &amp; subfolders) in
-                    your Google Drive and link all public files into the
+                    folder in Google Drive (no subfolders) and linked into the
                     deployed app:
                   </p>
                   <ul className="rounded-xl bg-slate-50 border border-slate-200/80 p-3 text-xs space-y-1.5 text-slate-700">
@@ -1822,8 +1572,8 @@ export function GoogleDrivePanel({
                     : 'bg-[#0B1E3D] hover:bg-[#142D57]'
                 }`}
               >
-                {pendingConfirm.kind === 'create-folders'
-                  ? 'Confirm & Create Folders'
+                {pendingConfirm.kind === 'create-folder'
+                  ? 'Confirm & Create Folder'
                   : pendingConfirm.kind === 'trash-single'
                   ? 'Confirm Move to Trash'
                   : pendingConfirm.kind === 'save-single'
