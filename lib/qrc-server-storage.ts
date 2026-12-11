@@ -9,7 +9,8 @@ import {
 import type { StoredFileMeta } from './storage';
 
 const BASE_DIR = path.resolve(process.cwd(), 'public', 'qrc-files');
-const META_FILE_PATH = path.resolve(BASE_DIR, '.qrc-meta.json');
+const META_FILE_PATH = path.resolve(BASE_DIR, 'qrc-meta.json');
+const LEGACY_META_FILE_PATH = path.resolve(BASE_DIR, '.qrc-meta.json');
 export const MAX_QRC_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB per file
 
 type MetaStore = Record<string, StoredFileMeta>;
@@ -83,14 +84,16 @@ export function detectVerifiedMimeType(
 }
 
 async function readMetaStore(): Promise<MetaStore> {
-  try {
-    const raw = await fs.readFile(META_FILE_PATH, 'utf8');
-    const parsed = JSON.parse(raw) as unknown;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as MetaStore;
+  for (const candidatePath of [META_FILE_PATH, LEGACY_META_FILE_PATH]) {
+    try {
+      const raw = await fs.readFile(candidatePath, 'utf8');
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as MetaStore;
+      }
+    } catch {
+      // Try next candidate path
     }
-  } catch {
-    // Metadata file not created yet or unreadable
   }
   return {};
 }

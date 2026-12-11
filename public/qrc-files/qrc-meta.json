@@ -1,0 +1,426 @@
+{
+  "ICAO Alphabets.png": {
+    "id": "ICAO Alphabets.png",
+    "actualBytes": 1965329,
+    "mimeType": "image/png",
+    "uploadedAt": 1796953974923,
+    "originalUploadName": "ICAO Alphabets.png",
+    "matchKind": "exact-name"
+  },
+  "ACA/PDF QRC_ACA_Incident Handling_V2.pdf": {
+    "id": "ACA/PDF QRC_ACA_Incident Handling_V2.pdf",
+    "actualBytes": 162042,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796953986491,
+    "originalUploadName": "PDF QRC_ACA_Incident Handling_V2.pdf",
+    "matchKind": "exact-name"
+  },
+  "ACA/QRC LHG ACA_Regulatory_V5 AUG24.pdf": {
+    "id": "ACA/QRC LHG ACA_Regulatory_V5 AUG24.pdf",
+    "actualBytes": 616546,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954003389,
+    "originalUploadName": "QRC LHG ACA_Regulatory_V5 AUG24.pdf",
+    "matchKind": "exact-name"
+  },
+  "ACA/QRC_ACA_BAG ACCEPTANCE_JUL26.pdf": {
+    "id": "ACA/QRC_ACA_BAG ACCEPTANCE_JUL26.pdf",
+    "actualBytes": 451078,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954011216,
+    "originalUploadName": "QRC_ACA_BAG ACCEPTANCE_JUL26.pdf",
+    "matchKind": "exact-name"
+  },
+  "ACA/QRC_ACA_Boarding.pdf": {
+    "id": "ACA/QRC_ACA_Boarding.pdf",
+    "actualBytes": 350450,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954017739,
+    "originalUploadName": "QRC_ACA_Boarding.pdf",
+    "matchKind": "exact-name"
+  },
+  "ACA/QRC_ACA_Location Setup_JUN26.pdf": {
+    "id": "ACA/QRC_ACA_Location Setup_JUN26.pdf",
+    "actualBytes": 307793,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954024758,
+    "originalUploadName": "QRC_ACA_Location Setup_JUN26.pdf",
+    "matchKind": "exact-name"
+  },
+  "ACA/QRC_ACA_Pax_Accept_JUL26.pdf": {
+    "id": "ACA/QRC_ACA_Pax_Accept_JUL26.pdf",
+    "actualBytes": 284331,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954031512,
+    "originalUploadName": "QRC_ACA_Pax_Accept_JUL26.pdf",
+    "matchKind": "exact-name"
+  },
+  "ACA/QRC_ACA_Payment_JUN26.pdf": {
+    "id": "ACA/QRC_ACA_Payment_JUN26.pdf",
+    "actualBytes": 440917,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954038508,
+    "originalUploadName": "QRC_ACA_Payment_JUN26.pdf",
+    "matchKind": "exact-name"
+  },
+  "ACA/qrc_lhg-aca-_disruptionhandling.pdf.pdf": {
+    "id": "ACA/qrc_lhg-aca-_disruptionhandling.pdf.pdf",
+    "actualBytes": 333641,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954045275,
+    "originalUploadName": "qrc_lhg-aca-_disruptionhandling.pdf.pdf",
+    "matchKind": "exact-name"
+  },
+  "API/QRC LHG General API.pdf": {
+    "id": "API/QRC LHG General API.pdf",
+    "actualBytes": 209697,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954055394,
+    "originalUploadName": "QRC LHG General API.pdf",
+    "matchKind": "exact-name"
+  },
+  "Baggage Handling and Charges/PDF QRC LHG Resolve Unpaid Chargeable Items SEP24.pdf": {
+    "id": "Baggage Handling and Charges/PDF QRC LHG Resolve Unpaid Chargeable Items SEP24.pdf",
+    "actualBytes": 401055,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954067176,
+    "originalUploadName": "PDF QRC LHG Resolve Unpaid Chargeable Items SEP24.pdf",
+    "matchKind": "exact-name"
+  },
+  "Baggage Handling and Charges/QRC LHG Baggage Acceptance SEP26.pdf": {
+    "id": "Baggage Handling and Charges/QRC LHG Baggage Acceptance SEP26.pdf",
+    "actualBytes": 468657,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954110122,
+    "originalUploadName": "QRC LHG Baggage Acceptance SEP26.pdf",
+    "matchKind": "exact-name"
+  },
+  "Baggage Handling and Charges/QRC LHG EBT activation.pdf": {
+    "id": "Baggage Handling and Charges/QRC LHG EBT activation.pdf",
+    "actualBytes": 164040,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954116337,
+    "originalUploadName": "QRC LHG EBT activation.pdf",
+    "matchKind": "exact-name"
+  },
+  "Baggage Handling and Charges/QRC_GBAG_October_2026.pdf": {
+    "id": "Baggage Handling and Charges/QRC_GBAG_October_2026.pdf",
+    "actualBytes": 581057,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954122805,
+    "originalUploadName": "QRC_GBAG_October_2026.pdf",
+    "matchKind": "exact-name"
+  },
+  "Batteries/QRC-Electric_mobility_aids_JAN2027.pdf": {
+    "id": "Batteries/QRC-Electric_mobility_aids_JAN2027.pdf",
+    "actualBytes": 765106,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954135219,
+    "originalUploadName": "QRC-Electric_mobility_aids_JAN2027.pdf",
+    "matchKind": "exact-name"
+  },
+  "Batteries/QRC-LHG_WCLB_Restriction_Jan2027.pdf": {
+    "id": "Batteries/QRC-LHG_WCLB_Restriction_Jan2027.pdf",
+    "actualBytes": 938049,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954141639,
+    "originalUploadName": "QRC-LHG_WCLB_Restriction_Jan2027.pdf",
+    "matchKind": "exact-name"
+  },
+  "Batteries/QRC-Overview_of_Electronic_Devices_and_Batteries_JAN2027.pdf": {
+    "id": "Batteries/QRC-Overview_of_Electronic_Devices_and_Batteries_JAN2027.pdf",
+    "actualBytes": 508470,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954148233,
+    "originalUploadName": "QRC-Overview_of_Electronic_Devices_and_Batteries_JAN2027.pdf",
+    "matchKind": "exact-name"
+  },
+  "Boarding and Announcements/QRC Boarding by Groups IC_APR25.pdf": {
+    "id": "Boarding and Announcements/QRC Boarding by Groups IC_APR25.pdf",
+    "actualBytes": 247365,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954171541,
+    "originalUploadName": "QRC Boarding by Groups IC_APR25.pdf",
+    "matchKind": "exact-name"
+  },
+  "Boarding and Announcements/QRC Importance of Gate Announcements_JUL25.pdf": {
+    "id": "Boarding and Announcements/QRC Importance of Gate Announcements_JUL25.pdf",
+    "actualBytes": 190920,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954177299,
+    "originalUploadName": "QRC Importance of Gate Announcements_JUL25.pdf",
+    "matchKind": "exact-name"
+  },
+  "Disruption Handling/QRC LHG - Disruption Handling JUL24 - Altea (1).pdf": {
+    "id": "Disruption Handling/QRC LHG - Disruption Handling JUL24 - Altea (1).pdf",
+    "actualBytes": 110431,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954203943,
+    "originalUploadName": "QRC LHG - Disruption Handling JUL24 - Altea (1).pdf",
+    "matchKind": "exact-name"
+  },
+  "Lost and Found/WorldTracer/EN_QRC_LL_BDO_V1_1.pdf": {
+    "id": "Lost and Found/WorldTracer/EN_QRC_LL_BDO_V1_1.pdf",
+    "actualBytes": 111857,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954213573,
+    "originalUploadName": "EN_QRC_LL_BDO_V1_1.pdf",
+    "matchKind": "exact-name"
+  },
+  "Lost and Found/WorldTracer/QRC4_LL_Rush.pdf": {
+    "id": "Lost and Found/WorldTracer/QRC4_LL_Rush.pdf",
+    "actualBytes": 107674,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954960993,
+    "originalUploadName": "QRC4_LL_Rush.pdf",
+    "matchKind": "exact-name"
+  },
+  "Lost and Found/WorldTracer/QRC5_LL_Matching.pdf": {
+    "id": "Lost and Found/WorldTracer/QRC5_LL_Matching.pdf",
+    "actualBytes": 70837,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954967709,
+    "originalUploadName": "QRC5_LL_Matching.pdf",
+    "matchKind": "exact-name"
+  },
+  "Lost and Found/WorldTracer/QRC6_LL_Action Files.pdf": {
+    "id": "Lost and Found/WorldTracer/QRC6_LL_Action Files.pdf",
+    "actualBytes": 79942,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954973428,
+    "originalUploadName": "QRC6_LL_Action Files.pdf",
+    "matchKind": "exact-name"
+  },
+  "Lost and Found/WorldTracer/QRC7_LL_Customer Notifications.pdf": {
+    "id": "Lost and Found/WorldTracer/QRC7_LL_Customer Notifications.pdf",
+    "actualBytes": 131053,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954980229,
+    "originalUploadName": "QRC7_LL_Customer Notifications.pdf",
+    "matchKind": "exact-name"
+  },
+  "Lost and Found/WorldTracer/QRC8_LL_Support Services.pdf": {
+    "id": "Lost and Found/WorldTracer/QRC8_LL_Support Services.pdf",
+    "actualBytes": 83764,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954987377,
+    "originalUploadName": "QRC8_LL_Support Services.pdf",
+    "matchKind": "exact-name"
+  },
+  "Lost and Found/WorldTracer Tablet/PDF QRC_WTT_BDO JUN.pdf": {
+    "id": "Lost and Found/WorldTracer Tablet/PDF QRC_WTT_BDO JUN.pdf",
+    "actualBytes": 188861,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796954998290,
+    "originalUploadName": "PDF QRC_WTT_BDO JUN.pdf",
+    "matchKind": "exact-name"
+  },
+  "Lost and Found/WorldTracer Tablet/QRC_WTT_FWDRUSH JUN24.pdf": {
+    "id": "Lost and Found/WorldTracer Tablet/QRC_WTT_FWDRUSH JUN24.pdf",
+    "actualBytes": 249871,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955003952,
+    "originalUploadName": "QRC_WTT_FWDRUSH JUN24.pdf",
+    "matchKind": "exact-name"
+  },
+  "OverSales/PDF  QRC LHG Register possible VDB Customer MAR24.pdf": {
+    "id": "OverSales/PDF  QRC LHG Register possible VDB Customer MAR24.pdf",
+    "actualBytes": 176347,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955018743,
+    "originalUploadName": "PDF  QRC LHG Register possible VDB Customer MAR24.pdf",
+    "matchKind": "exact-name"
+  },
+  "OverSales/PDF QRC LHG Monetary Compensation - Refund to Credit Card MAY24.pdf": {
+    "id": "OverSales/PDF QRC LHG Monetary Compensation - Refund to Credit Card MAY24.pdf",
+    "actualBytes": 99520,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955029147,
+    "originalUploadName": "PDF QRC LHG Monetary Compensation - Refund to Credit Card MAY24.pdf",
+    "matchKind": "exact-name"
+  },
+  "OverSales/PDF QRC Monetary Compensation - Involuntary Denied Boarding (IDB)_JUL25 (1).pdf": {
+    "id": "OverSales/PDF QRC Monetary Compensation - Involuntary Denied Boarding (IDB)_JUL25 (1).pdf",
+    "actualBytes": 99706,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955039572,
+    "originalUploadName": "PDF QRC Monetary Compensation - Involuntary Denied Boarding (IDB)_JUL25 (1).pdf",
+    "matchKind": "exact-name"
+  },
+  "OverSales/PDF QRC Monetary Compensation - Involuntary Denied Boarding (IDB)_JUL25.pdf": {
+    "id": "OverSales/PDF QRC Monetary Compensation - Involuntary Denied Boarding (IDB)_JUL25.pdf",
+    "actualBytes": 99706,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955050776,
+    "originalUploadName": "PDF QRC Monetary Compensation - Involuntary Denied Boarding (IDB)_JUL25 (1).pdf",
+    "matchKind": "manual"
+  },
+  "OverSales/PDF QRC Monetary Compensation - Involuntary Downgrade (IDG).pdf": {
+    "id": "OverSales/PDF QRC Monetary Compensation - Involuntary Downgrade (IDG).pdf",
+    "actualBytes": 210966,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955058168,
+    "originalUploadName": "PDF QRC Monetary Compensation - Involuntary Downgrade (IDG).pdf",
+    "matchKind": "exact-name"
+  },
+  "OverSales/QRC LHG Denied Boarding and Rebooking at Check-In.pdf": {
+    "id": "OverSales/QRC LHG Denied Boarding and Rebooking at Check-In.pdf",
+    "actualBytes": 527134,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955068708,
+    "originalUploadName": "QRC LHG Denied Boarding and Rebooking at Check-In.pdf",
+    "matchKind": "exact-name"
+  },
+  "OverSales/QRC LHG Set Flight to VDB required.2023-07-18.pdf": {
+    "id": "OverSales/QRC LHG Set Flight to VDB required.2023-07-18.pdf",
+    "actualBytes": 402921,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955076767,
+    "originalUploadName": "QRC LHG Set Flight to VDB required.2023-07-18.pdf",
+    "matchKind": "exact-name"
+  },
+  "PSA App and Upgrades/PDF QRC LHG _PSA_Incident_Handling.pdf": {
+    "id": "PSA App and Upgrades/PDF QRC LHG _PSA_Incident_Handling.pdf",
+    "actualBytes": 89735,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955091479,
+    "originalUploadName": "PDF QRC LHG _PSA_Incident_Handling.pdf",
+    "matchKind": "exact-name"
+  },
+  "PSA App and Upgrades/PDF QRC_PSA_Sale_of_Upgrade JUL24.pdf": {
+    "id": "PSA App and Upgrades/PDF QRC_PSA_Sale_of_Upgrade JUL24.pdf",
+    "actualBytes": 408337,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955099441,
+    "originalUploadName": "PDF QRC_PSA_Sale_of_Upgrade JUL24.pdf",
+    "matchKind": "exact-name"
+  },
+  "PSA App and Upgrades/PDF QRC_PSA_Setup JUL24.pdf": {
+    "id": "PSA App and Upgrades/PDF QRC_PSA_Setup JUL24.pdf",
+    "actualBytes": 221740,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955105743,
+    "originalUploadName": "PDF QRC_PSA_Setup JUL24.pdf",
+    "matchKind": "exact-name"
+  },
+  "PSA App and Upgrades/QRC LHG_Automated Airport Upgrade 2025-09-02.pdf": {
+    "id": "PSA App and Upgrades/QRC LHG_Automated Airport Upgrade 2025-09-02.pdf",
+    "actualBytes": 640630,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955112232,
+    "originalUploadName": "QRC LHG_Automated Airport Upgrade 2025-09-02.pdf",
+    "matchKind": "exact-name"
+  },
+  "RBC/QRC INAD_OFFLOAD_LHG_V4_4_JUL24.pdf": {
+    "id": "RBC/QRC INAD_OFFLOAD_LHG_V4_4_JUL24.pdf",
+    "actualBytes": 179427,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955129216,
+    "originalUploadName": "QRC INAD_OFFLOAD_LHG_V4_4_JUL24.pdf",
+    "matchKind": "exact-name"
+  },
+  "RBC/QRC OFFLOAD_REP_VIA_TLX_LHG_V2_2_JUN24.pdf": {
+    "id": "RBC/QRC OFFLOAD_REP_VIA_TLX_LHG_V2_2_JUN24.pdf",
+    "actualBytes": 195817,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955137410,
+    "originalUploadName": "QRC OFFLOAD_REP_VIA_TLX_LHG_V2_2_JUN24.pdf",
+    "matchKind": "exact-name"
+  },
+  "RBC/QRC RBC Virtual Network Operator AOGS FEB24.pdf": {
+    "id": "RBC/QRC RBC Virtual Network Operator AOGS FEB24.pdf",
+    "actualBytes": 217339,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955143615,
+    "originalUploadName": "QRC RBC Virtual Network Operator AOGS FEB24.pdf",
+    "matchKind": "exact-name"
+  },
+  "RBC/QRC SK BONA ELEMENT LHG V1_MAR24.pdf": {
+    "id": "RBC/QRC SK BONA ELEMENT LHG V1_MAR24.pdf",
+    "actualBytes": 471932,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955150055,
+    "originalUploadName": "QRC SK BONA ELEMENT LHG V1_MAR24.pdf",
+    "matchKind": "exact-name"
+  },
+  "System Outage/QRC LHG System Outage_Pax and bag acceptance APR2026.pdf": {
+    "id": "System Outage/QRC LHG System Outage_Pax and bag acceptance APR2026.pdf",
+    "actualBytes": 382795,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955161015,
+    "originalUploadName": "QRC LHG System Outage_Pax and bag acceptance APR2026.pdf",
+    "matchKind": "exact-name"
+  },
+  "Lost and Found/WorldTracer/QRC1_LL_Self Services.pdf": {
+    "id": "Lost and Found/WorldTracer/QRC1_LL_Self Services.pdf",
+    "actualBytes": 106675,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955178283,
+    "originalUploadName": "QRC1_LL_Self Services.pdf",
+    "matchKind": "exact-name"
+  },
+  "Lost and Found/WorldTracer/QRC2_LL_File Handling.pdf": {
+    "id": "Lost and Found/WorldTracer/QRC2_LL_File Handling.pdf",
+    "actualBytes": 80613,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955184856,
+    "originalUploadName": "QRC2_LL_File Handling.pdf",
+    "matchKind": "exact-name"
+  },
+  "System Outage/QRC system outage (1).pdf": {
+    "id": "System Outage/QRC system outage (1).pdf",
+    "actualBytes": 259456,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955194892,
+    "originalUploadName": "QRC system outage (1).pdf",
+    "matchKind": "exact-name"
+  },
+  "System Outage/QRC system outage (2).pdf": {
+    "id": "System Outage/QRC system outage (2).pdf",
+    "actualBytes": 259456,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955200710,
+    "originalUploadName": "QRC system outage (2).pdf",
+    "matchKind": "exact-name"
+  },
+  "System Outage/QRC system outage.pdf": {
+    "id": "System Outage/QRC system outage.pdf",
+    "actualBytes": 259456,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955209198,
+    "originalUploadName": "QRC system outage.pdf",
+    "matchKind": "exact-name"
+  },
+  "System Outage/QRC_LHG System Outage Gate before boarding_APR2026.pdf": {
+    "id": "System Outage/QRC_LHG System Outage Gate before boarding_APR2026.pdf",
+    "actualBytes": 361426,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955218227,
+    "originalUploadName": "QRC_LHG System Outage Gate before boarding_APR2026.pdf",
+    "matchKind": "exact-name"
+  },
+  "System Outage/QRC_LHG System Outage Gate during boarding_APR26.pdf": {
+    "id": "System Outage/QRC_LHG System Outage Gate during boarding_APR26.pdf",
+    "actualBytes": 322268,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955225349,
+    "originalUploadName": "QRC_LHG System Outage Gate during boarding_APR26.pdf",
+    "matchKind": "exact-name"
+  },
+  "Unruly Pax and Difficult Pax/Positive Wording Response Excellence May 2026.pdf": {
+    "id": "Unruly Pax and Difficult Pax/Positive Wording Response Excellence May 2026.pdf",
+    "actualBytes": 715695,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955241034,
+    "originalUploadName": "Positive Wording Response Excellence May 2026.pdf",
+    "matchKind": "exact-name"
+  },
+  "Unruly Pax and Difficult Pax/QRC LH VL_Unruly handling_Feb2025.pdf": {
+    "id": "Unruly Pax and Difficult Pax/QRC LH VL_Unruly handling_Feb2025.pdf",
+    "actualBytes": 562488,
+    "mimeType": "application/pdf",
+    "uploadedAt": 1796955247596,
+    "originalUploadName": "QRC LH VL_Unruly handling_Feb2025.pdf",
+    "matchKind": "exact-name"
+  }
+}

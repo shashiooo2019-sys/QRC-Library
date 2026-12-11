@@ -1,0 +1,3 @@
+# Treat uploaded QRC documents and images as binary files in Git/GitHub
+*.pdf binary
+*.png binary
