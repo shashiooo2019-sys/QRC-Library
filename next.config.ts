@@ -22,6 +22,7 @@ const nextConfig: NextConfig = {
   output: 'standalone',
   outputFileTracingIncludes: {
     '/api/qrc-files/**': ['./public/qrc-files/**/*'],
+    '/api/drive/**': ['./public/qrc-files/**/*'],
   },
   transpilePackages: ['motion'],
   webpack: (config, {dev}) => {

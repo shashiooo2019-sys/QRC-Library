@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock,
+  Cloud,
   Folder,
   FolderOpen,
   FolderTree,
@@ -57,8 +58,9 @@ import {
 } from './UploadPanel';
 import { DocumentViewerModal } from './DocumentViewerModal';
 import { AdminLoginModal, type AdminSession } from './AdminLoginModal';
+import { GoogleDrivePanel } from './GoogleDrivePanel';
 
-type NavTab = 'browse' | 'recent' | 'pinned' | 'upload';
+type NavTab = 'browse' | 'recent' | 'pinned' | 'drive' | 'upload';
 
 interface ToastState {
   type: 'success' | 'error';
@@ -1106,12 +1108,14 @@ export function QrcNavigatorApp() {
                     { id: 'browse', label: 'Browse' },
                     { id: 'recent', label: 'Recent' },
                     { id: 'pinned', label: 'Pinned' },
+                    { id: 'drive', label: 'Google Drive' },
                     { id: 'upload', label: 'Upload' },
                   ] as const)
                 : ([
                     { id: 'browse', label: 'Browse' },
                     { id: 'recent', label: 'Recent' },
                     { id: 'pinned', label: 'Pinned' },
+                    { id: 'drive', label: 'Google Drive' },
                   ] as const)
               ).map((item) => {
                 const isActive = activeTab === item.id;
@@ -1201,8 +1205,8 @@ export function QrcNavigatorApp() {
             </div>
           )}
 
-          {/* Compact Sync / Progress & Search Strip (hidden only when inside Admin Upload tab) */}
-          {activeTab !== 'upload' && (
+          {/* Compact Sync / Progress & Search Strip (hidden inside Upload & Google Drive tabs) */}
+          {activeTab !== 'upload' && activeTab !== 'drive' && (
             <section className="mb-5 space-y-3">
               {/* Instant Search Input */}
               <div className="flex flex-col lg:flex-row lg:items-center gap-3">
@@ -1309,7 +1313,7 @@ export function QrcNavigatorApp() {
           )}
 
           {/* Global Instant Search Overlay Results */}
-          {activeTab !== 'upload' && searchResults ? (
+          {activeTab !== 'upload' && activeTab !== 'drive' && searchResults ? (
             <div className="space-y-5">
               <div className="flex items-center justify-between">
                 <h1 className="text-base font-semibold text-slate-900">
@@ -1796,6 +1800,23 @@ export function QrcNavigatorApp() {
                 </motion.main>
               )}
 
+              {/* GOOGLE DRIVE SYNC VIEW */}
+              {activeTab === 'drive' && (
+                <motion.main
+                  key="tab-drive"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.16 }}
+                >
+                  <GoogleDrivePanel
+                    storedMetaMap={storedMetaMap}
+                    onNotify={showToast}
+                    onOpenLocalFile={handleOpenFile}
+                  />
+                </motion.main>
+              )}
+
               {/* UPLOAD VIEW (Admin Only) */}
               {isAdmin && activeTab === 'upload' && (
                 <motion.main
@@ -1839,18 +1860,20 @@ export function QrcNavigatorApp() {
           aria-label="Mobile bottom navigation"
           className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200/90 pb-safe"
         >
-          <div className={`grid h-14 ${isAdmin ? 'grid-cols-4' : 'grid-cols-3'}`}>
+          <div className={`grid h-14 ${isAdmin ? 'grid-cols-5' : 'grid-cols-4'}`}>
             {(isAdmin
               ? ([
                   { id: 'browse', label: 'Browse', Icon: Folder },
                   { id: 'recent', label: 'Recent', Icon: Clock },
                   { id: 'pinned', label: 'Pinned', Icon: Star },
+                  { id: 'drive', label: 'Drive', Icon: Cloud },
                   { id: 'upload', label: 'Upload', Icon: Upload },
                 ] as const)
               : ([
                   { id: 'browse', label: 'Browse', Icon: Folder },
                   { id: 'recent', label: 'Recent', Icon: Clock },
                   { id: 'pinned', label: 'Pinned', Icon: Star },
+                  { id: 'drive', label: 'Drive', Icon: Cloud },
                 ] as const)
             ).map(({ id, label, Icon }) => {
               const isActive = activeTab === id;
