@@ -1,0 +1,6 @@
+{
+  "name": "QRC Navigator",
+  "description": "Mobile-first aviation quick-reference card browser with local offline PDF and image viewing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
